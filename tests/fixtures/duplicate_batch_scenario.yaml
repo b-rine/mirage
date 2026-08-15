@@ -1,0 +1,12 @@
+# tests/fixtures/duplicate_batch_scenario.yaml
+name: integration-duplicate-batch
+duration_s: 5.0
+trajectory:
+  type: straight_line
+  speed_mps: 1.0
+sensors:
+  pose_hz: 20
+  imu_hz: 20
+faults:
+  - t: 2.0
+    type: duplicate_batch

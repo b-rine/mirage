@@ -1,0 +1,13 @@
+# tests/fixtures/network_drop_scenario.yaml
+name: integration-network-drop
+duration_s: 5.0
+trajectory:
+  type: straight_line
+  speed_mps: 1.0
+sensors:
+  pose_hz: 20
+  imu_hz: 20
+faults:
+  - t: 2.0
+    type: network_drop
+    duration_s: 1.0
