@@ -458,6 +458,52 @@ def test_generate_imu_samples_deterministic_given_same_rng_seed():
     for a, b in zip(samples_a, samples_b):
         assert a.ax == pytest.approx(b.ax)
         assert a.gz == pytest.approx(b.gz)
+
+
+def test_generate_pose_samples_handles_non_exact_duration_without_overshoot():
+    # duration_s=1.06 is not an exact multiple of the 0.1s sample interval;
+    # the last sample must not overshoot past duration_s (regression test for
+    # a rounding bug in _time_steps).
+    traj = StraightLineTrajectory(speed_mps=1.0)
+    samples = generate_pose_samples(
+        traj, duration_s=1.06, pose_hz=10.0, pose_std_m=0.0, rng=random.Random(1)
+    )
+    assert samples[-1].t <= 1.06 + 1e-9
+
+
+def test_generate_imu_samples_first_sample_uses_forward_difference_no_blowup():
+    # Regression test: centering the finite-difference stencil at t=0 used to
+    # clamp t_prev to t itself, producing a spurious huge acceleration on the
+    # first sample of every run instead of the true near-zero value.
+    traj = StraightLineTrajectory(speed_mps=2.0)
+    samples = generate_imu_samples(
+        traj, duration_s=1.0, imu_hz=50.0, accel_std=0.0, gyro_std=0.0, rng=random.Random(1)
+    )
+    first = samples[0]
+    assert first.ax == pytest.approx(0.0, abs=1e-2)
+    assert first.ay == pytest.approx(0.0, abs=1e-2)
+
+
+def test_generate_imu_samples_gyro_rate_does_not_spike_across_yaw_wrap():
+    # A loop trajectory's heading passes through +/-pi; subtracting raw
+    # wrapped yaw values used to produce a huge spurious gz near that
+    # crossing instead of the true, roughly-constant angular rate (omega).
+    # imu_hz must be high enough that some sample's +-eps (1e-3) finite-
+    # difference window actually straddles the crossing point -- at a lower
+    # rate (e.g. 200Hz, dt=5e-3) the discrete samples can straddle the
+    # crossing between two samples without either one's narrow window ever
+    # touching it, silently missing the bug. Verified empirically: at
+    # imu_hz=200 the unfixed implementation's worst-case |gz| here is ~0.4
+    # (no spike, false negative); at imu_hz>=1000 it reliably reaches ~3141.
+    radius, speed = 5.0, 2.0
+    traj = LoopTrajectory(radius_m=radius, speed_mps=speed)
+    omega = speed / radius
+    period = 2 * math.pi / omega
+    samples = generate_imu_samples(
+        traj, duration_s=period, imu_hz=1000.0, accel_std=0.0, gyro_std=0.0, rng=random.Random(1)
+    )
+    for s in samples:
+        assert abs(s.gz) < abs(omega) + 0.5
 ```
 
 - [ ] **Step 2: Run tests to verify they fail**
@@ -503,7 +549,11 @@ class ImuSample:
 
 def _time_steps(duration_s: float, hz: float) -> list[float]:
     dt = 1.0 / hz
-    n = int(round(duration_s / dt)) + 1
+    # int(duration_s * hz), not round(duration_s / dt): rounding can emit a
+    # sample past duration_s for non-exact durations (e.g. duration_s=1.06,
+    # hz=10 would round up to a spurious t=1.1 sample). This also matches the
+    # expected-count formula the integration tests use (Task 9).
+    n = int(duration_s * hz) + 1
     return [i * dt for i in range(n)]
 
 
@@ -536,6 +586,16 @@ def _yaw(pose) -> float:
     return 2 * math.atan2(pose.qz, pose.qw)
 
 
+def _wrapped_angle_diff(a: float, b: float) -> float:
+    """Shortest signed angular difference a - b, wrapped to [-pi, pi].
+
+    Subtracting raw wrapped yaw values breaks down whenever heading crosses
+    the +-pi boundary (e.g. every loop trajectory does) -- the raw difference
+    jumps by ~2*pi even though the true angular rate is small and continuous.
+    """
+    return math.atan2(math.sin(a - b), math.cos(a - b))
+
+
 def generate_imu_samples(
     trajectory: Trajectory,
     duration_s: float,
@@ -547,17 +607,28 @@ def generate_imu_samples(
     eps = 1e-3
     samples = []
     for t in _time_steps(duration_s, imu_hz):
-        t_prev, t_next = max(0.0, t - eps), t + eps
-        p_prev = trajectory.pose_at(t_prev)
-        p_curr = trajectory.pose_at(t)
-        p_next = trajectory.pose_at(t_next)
+        if t - eps < 0.0:
+            # Forward second difference at the lower boundary: centering the
+            # stencil at t=0 would clamp t_prev to t itself (a zero-width
+            # interval), producing a spurious huge acceleration on the very
+            # first sample instead of the true near-zero value.
+            p0 = trajectory.pose_at(t)
+            p1 = trajectory.pose_at(t + eps)
+            p2 = trajectory.pose_at(t + 2 * eps)
+            ax = (p0.x - 2 * p1.x + p2.x) / (eps**2)
+            ay = (p0.y - 2 * p1.y + p2.y) / (eps**2)
+            az = (p0.z - 2 * p1.z + p2.z) / (eps**2)
+            gz = _wrapped_angle_diff(_yaw(p1), _yaw(p0)) / eps
+        else:
+            p_prev = trajectory.pose_at(t - eps)
+            p_curr = trajectory.pose_at(t)
+            p_next = trajectory.pose_at(t + eps)
 
-        ax = (p_next.x - 2 * p_curr.x + p_prev.x) / (eps**2)
-        ay = (p_next.y - 2 * p_curr.y + p_prev.y) / (eps**2)
-        az = (p_next.z - 2 * p_curr.z + p_prev.z) / (eps**2)
+            ax = (p_next.x - 2 * p_curr.x + p_prev.x) / (eps**2)
+            ay = (p_next.y - 2 * p_curr.y + p_prev.y) / (eps**2)
+            az = (p_next.z - 2 * p_curr.z + p_prev.z) / (eps**2)
 
-        yaw_prev, yaw_next = _yaw(p_prev), _yaw(p_next)
-        gz = (yaw_next - yaw_prev) / (t_next - t_prev)
+            gz = _wrapped_angle_diff(_yaw(p_next), _yaw(p_prev)) / (2 * eps)
 
         samples.append(
             ImuSample(
@@ -576,7 +647,7 @@ def generate_imu_samples(
 - [ ] **Step 4: Run tests to verify they pass**
 
 Run: `pytest tests/test_noise.py -v`
-Expected: PASS (6 tests)
+Expected: PASS (9 tests)
 
 - [ ] **Step 5: Commit**
 
@@ -1015,11 +1086,13 @@ class FaultSchedule:
         self.faults = faults
 
     def network_drop_active(self, batch: Batch) -> bool:
+        # Half-open fault window [f.t, f_end), consistent with sensor_dropout's
+        # convention (Task 3) rather than an inclusive-both-ends window.
         for f in self.faults:
             if f.type != "network_drop":
                 continue
             f_end = f.t + f.duration_s
-            if not (f_end < batch.t_min or f.t > batch.t_max):
+            if batch.t_max >= f.t and batch.t_min < f_end:
                 return True
         return False
 
@@ -1177,6 +1250,21 @@ sensors:
   imu_hz: 50
 """
 
+UNKNOWN_FAULT_TYPE_SCENARIO = """
+name: broken
+duration_s: 10
+trajectory:
+  type: loop
+  radius_m: 5
+  speed_mps: 1.0
+sensors:
+  pose_hz: 10
+  imu_hz: 50
+faults:
+  - t: 1
+    type: not_a_real_fault
+"""
+
 
 def test_load_scenario_parses_loop_with_faults(tmp_path):
     path = tmp_path / "scenario.yaml"
@@ -1237,6 +1325,26 @@ def test_load_scenario_missing_sensor_field_raises(tmp_path):
 def test_load_scenario_unknown_trajectory_type_raises(tmp_path):
     path = tmp_path / "scenario.yaml"
     path.write_text(UNKNOWN_TRAJECTORY_SCENARIO)
+
+    with pytest.raises(ScenarioError):
+        load_scenario(str(path))
+
+
+def test_load_scenario_empty_document_raises(tmp_path):
+    # An empty YAML file parses to None, not {} -- raw["name"] on None must
+    # surface as ScenarioError (a TypeError), not a bare traceback.
+    path = tmp_path / "scenario.yaml"
+    path.write_text("")
+
+    with pytest.raises(ScenarioError):
+        load_scenario(str(path))
+
+
+def test_load_scenario_unknown_fault_type_raises(tmp_path):
+    # FaultEvent.__post_init__ raises a bare ValueError for an unknown fault
+    # type; load_scenario must still wrap it as ScenarioError.
+    path = tmp_path / "scenario.yaml"
+    path.write_text(UNKNOWN_FAULT_TYPE_SCENARIO)
 
     with pytest.raises(ScenarioError):
         load_scenario(str(path))
@@ -1359,8 +1467,20 @@ def load_scenario(path: str) -> Scenario:
             )
             for f in raw.get("faults", [])
         ]
-    except KeyError as e:
-        raise ScenarioError(f"Scenario missing required field: {e}") from e
+    except (KeyError, TypeError, AttributeError, ValueError) as e:
+        # KeyError: a required field is missing anywhere in the document.
+        # TypeError: the document is empty (raw is None) or a required
+        # section isn't the shape expected (e.g. a list where a mapping is
+        # expected). AttributeError: a section that should be a mapping is
+        # some other type (e.g. `sensors: "oops"`, whose .get() doesn't
+        # exist). ValueError: covers FaultEvent's own unknown-fault-type
+        # check (and ScenarioError itself, raised by _build_trajectory for an
+        # unknown trajectory type, is a ValueError subclass -- re-wrapping it
+        # here is redundant but harmless). Every one of these is a malformed
+        # *input file* problem, not a programming bug, so all of them must
+        # surface as ScenarioError -- never a bare exception -- per this
+        # function's documented contract.
+        raise ScenarioError(f"Invalid or malformed scenario file: {e}") from e
 
     return Scenario(
         name=name,
@@ -1374,7 +1494,7 @@ def load_scenario(path: str) -> Scenario:
 - [ ] **Step 4: Run tests to verify they pass**
 
 Run: `pytest tests/test_scenario.py -v`
-Expected: PASS (6 tests)
+Expected: PASS (8 tests)
 
 - [ ] **Step 5: Commit**
 
@@ -1393,7 +1513,7 @@ git commit -m "feat: add scenario YAML loading"
 
 **Interfaces:**
 - Consumes: `mirage.batch.Batch` (Task 4)
-- Produces: `mirage.client.DeliveryError(Exception)`, `mirage.client.IngestClient(base_url: str, api_key: str | None = None, http_client: httpx.Client | None = None)` with methods `.create_run(platform: str, source_type: str, config_json: dict | None = None, git_commit: str | None = None) -> int`, `.end_run(run_id: int) -> None`, `.send_batch(run_id: int, batch: Batch, *, simulate_failure_once: bool = False, max_retries: int = 5, retry_backoff_s: float = 0.5) -> None`.
+- Produces: `mirage.client.DeliveryError(Exception)`, `mirage.client.IngestClient(base_url: str, api_key: str | None = None, http_client: httpx.Client | None = None)` with methods `.create_run(platform: str, source_type: Literal["real", "sim"], config_json: dict | None = None, git_commit: str | None = None) -> int`, `.end_run(run_id: int) -> None`, `.send_batch(run_id: int, batch: Batch, *, simulate_failure_once: bool = False, max_retries: int = 5, retry_backoff_s: float = 0.5) -> None`.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -1408,7 +1528,7 @@ from mirage.batch import Batch
 from mirage.client import DeliveryError, IngestClient
 
 
-def _batch(batch_id: str = "batch-1") -> Batch:
+def _batch(batch_id: str = "11111111-1111-1111-1111-111111111111") -> Batch:
     return Batch(
         stream="poses",
         batch_id=batch_id,
@@ -1506,7 +1626,7 @@ def test_send_batch_posts_to_correct_stream_url():
     client.send_batch(run_id=5, batch=_batch())
 
     assert captured["url"] == "http://target.example/runs/5/poses"
-    assert captured["body"]["batch_id"] == "batch-1"
+    assert captured["body"]["batch_id"] == "11111111-1111-1111-1111-111111111111"
     assert captured["body"]["records"][0]["x"] == 1.0
 
 
@@ -1549,11 +1669,11 @@ def test_send_batch_duplicate_resend_uses_unchanged_batch_id():
     http_client = httpx.Client(transport=httpx.MockTransport(handler))
     client = IngestClient(base_url="http://target.example", http_client=http_client)
 
-    batch = _batch(batch_id="same-id")
+    batch = _batch(batch_id="22222222-2222-2222-2222-222222222222")
     client.send_batch(run_id=5, batch=batch)
     client.send_batch(run_id=5, batch=batch)  # simulates a "duplicate" resend
 
-    assert seen_batch_ids == ["same-id", "same-id"]
+    assert seen_batch_ids == ["22222222-2222-2222-2222-222222222222"] * 2
 ```
 
 - [ ] **Step 2: Run tests to verify they fail**
@@ -1568,6 +1688,7 @@ Expected: FAIL with `ModuleNotFoundError: No module named 'mirage.client'`
 from __future__ import annotations
 
 import time
+from typing import Literal
 
 import httpx
 
@@ -1595,7 +1716,7 @@ class IngestClient:
     def create_run(
         self,
         platform: str,
-        source_type: str,
+        source_type: Literal["real", "sim"],
         config_json: dict | None = None,
         git_commit: str | None = None,
     ) -> int:
@@ -1856,7 +1977,7 @@ def execute_scenario(
 def run(
     scenario_path: str = typer.Argument(..., help="Path to a scenario YAML file"),
     target: str = typer.Option(..., "--target", help="Base URL of the ingest backend"),
-    api_key: str = typer.Option(None, "--api-key", help="Optional API key for the target"),
+    api_key: str | None = typer.Option(None, "--api-key", help="Optional API key for the target"),
 ) -> None:
     scenario = load_scenario(scenario_path)
     client = _build_client(target, api_key)
@@ -1898,7 +2019,7 @@ git commit -m "feat: add mirage CLI wiring scenario -> generation -> faults -> d
 - Create: `tests/fixtures/duplicate_batch_scenario.yaml`
 
 **Interfaces:**
-- Consumes: `mirage.cli.execute_scenario`, `mirage.client.IngestClient`, `mirage.scenario.load_scenario` (all prior tasks). Requires a running Balise instance reachable at `MIRAGE_TEST_BALISE_URL`.
+- Consumes: `mirage.cli.execute_scenario`, `mirage.client.IngestClient`, `mirage.scenario.load_scenario` (all prior tasks). Requires a running Balise instance reachable at `MIRAGE_TEST_BALISE_URL`, and — since Balise's auth commit (726a222) now requires `X-API-Key` on every route except `/health` — an `MIRAGE_TEST_BALISE_API_KEY` env var (falls back to Balise's dev default, `balise-dev-key`, if unset, matching a local `docker compose up` with no `.env` override).
 
 - [ ] **Step 1: Write the fault scenario fixtures**
 
@@ -1948,6 +2069,7 @@ from mirage.client import IngestClient
 from mirage.scenario import load_scenario
 
 BALISE_URL = os.environ.get("MIRAGE_TEST_BALISE_URL")
+BALISE_API_KEY = os.environ.get("MIRAGE_TEST_BALISE_API_KEY", "balise-dev-key")
 
 pytestmark = pytest.mark.skipif(
     not BALISE_URL, reason="set MIRAGE_TEST_BALISE_URL to a running Balise instance to run these"
@@ -1960,14 +2082,16 @@ def _fixture_path(name: str) -> str:
 
 def test_network_drop_scenario_delivers_complete_data():
     scenario = load_scenario(_fixture_path("network_drop_scenario.yaml"))
-    client = IngestClient(base_url=BALISE_URL)
+    client = IngestClient(base_url=BALISE_URL, api_key=BALISE_API_KEY)
 
     summary = execute_scenario(scenario, client, rng=random.Random(1))
 
     expected_count = int(scenario.duration_s * scenario.sensors.pose_hz) + 1
     assert summary["poses_sent"] == expected_count
 
-    resp = httpx.get(f"{BALISE_URL}/runs/{summary['run_id']}/poses")
+    resp = httpx.get(
+        f"{BALISE_URL}/runs/{summary['run_id']}/poses", headers={"X-API-Key": BALISE_API_KEY}
+    )
     resp.raise_for_status()
     rows = resp.json()
     assert len(rows) == expected_count
@@ -1977,13 +2101,15 @@ def test_network_drop_scenario_delivers_complete_data():
 
 def test_duplicate_batch_scenario_produces_no_extra_rows():
     scenario = load_scenario(_fixture_path("duplicate_batch_scenario.yaml"))
-    client = IngestClient(base_url=BALISE_URL)
+    client = IngestClient(base_url=BALISE_URL, api_key=BALISE_API_KEY)
 
     summary = execute_scenario(scenario, client, rng=random.Random(1))
 
     expected_count = int(scenario.duration_s * scenario.sensors.pose_hz) + 1
 
-    resp = httpx.get(f"{BALISE_URL}/runs/{summary['run_id']}/poses")
+    resp = httpx.get(
+        f"{BALISE_URL}/runs/{summary['run_id']}/poses", headers={"X-API-Key": BALISE_API_KEY}
+    )
     resp.raise_for_status()
     rows = resp.json()
     # The duplicate resend must be a no-op: row count matches the unique
@@ -1993,13 +2119,16 @@ def test_duplicate_batch_scenario_produces_no_extra_rows():
 
 - [ ] **Step 3: Start a local Balise instance**
 
-From the Balise repo (`~/Projects/balise`):
+From the Balise repo (`~/projects/balise`):
 
 ```bash
-docker-compose up -d
+docker compose up -d
+source .venv/bin/activate
 alembic upgrade head
 uvicorn app.main:app --port 8000 &
 ```
+
+No `.env` override needed for a local smoke test — Balise's `API_KEY` setting defaults to `balise-dev-key` (`app/config.py`, also `docker-compose.yml`'s `API_KEY: ${API_KEY:-balise-dev-key}`), matching this task's `MIRAGE_TEST_BALISE_API_KEY` default.
 
 - [ ] **Step 4: Run the integration tests against it**
 
@@ -2034,3 +2163,4 @@ git commit -m "test: add live integration tests against Balise for network-drop 
 - **Clarification added, no code change**: `network_drop` (Task 5/7) is implemented as each batch overlapping the fault window independently failing its first send attempt and retrying — not a literal socket-level connectivity cut with one buffer-and-flush recovery, despite `MIRAGE_OVERVIEW.md`'s narrative framing ("the client loses connectivity for a window, then must recover and deliver the backlog"). The observable outcome is equivalent (all data for the window eventually lands, verified by Task 9's integration test), so this isn't a bug — just noted in Global Constraints so a future reader doesn't expect real network-partition semantics from the plan alone.
 - **Real bug caught by actually executing the plan's own code (fourth review pass), fixed**: all prior passes were read-through review; this pass extracted every code block into a real scratch package and ran the actual test suite. 51 of 52 unit tests passed on the first try, but `test_cli_run_command_invokes_pipeline` (Task 8) failed with `SystemExit(2)` / "Got unexpected extra argument(s)". Root cause: `typer.Typer()` silently collapses to single-command mode when only one `@app.command()` is registered, so `mirage run scenario.yaml --target <url>` — the exact syntax documented in `MIRAGE_OVERVIEW.md` and this plan's own Global Constraints — does not work as written; Typer treats `"run"` as the value of the `scenario_path` argument instead of a subcommand name, and rejects the real path as an unexpected extra argument. Confirmed via the real installed console-script entry point too (`mirage run ... --target ...` failed identically outside the test harness). Fixed by registering an empty `@app.callback()`, which forces Typer to keep `run` as an explicit subcommand; re-ran the full suite after the fix — 51 passed, 2 skipped (integration tests, no live Balise available), and the real CLI now parses correctly and proceeds to actual execution. This is exactly the class of bug read-through review is bad at catching (it requires knowing a specific third-party library's collapsing behavior, not just reading the code), which is why this pass moved to execution-based verification.
 - **Fifth review pass — real (non-mocked) HTTP end-to-end checks, no new code bugs, one characteristic documented**: went further than Task 9's own MockTransport-based unit tests by standing up a real `ThreadingTCPServer` implementing the ingest contract (with genuine idempotent batch storage) and driving the actual extracted `mirage` CLI against it over real sockets. (1) A scenario combining all four fault types at once (`sensor_dropout` + `network_drop` + `out_of_order` + `duplicate_batch`, forced into 2 batches per stream via a 61-sample run) produced exactly the expected server-observed behavior: the out-of-order swap correctly reordered delivery, the duplicate_batch fault correctly caused the *newly-first* batch to be resent twice with an unchanged `batch_id`, the server's idempotent dedup correctly collapsed the resend to one stored copy, `network_drop` stayed invisible at the wire level (as already documented above — confirmed empirically now), and `sensor_dropout` correctly reduced 61 samples to 59 per stream. (2) A server that returns 500 twice per batch before succeeding confirmed `send_batch`'s retry loop works correctly over real sockets and real timing (3 attempts per batch, ~2.1s elapsed matching 2×0.5s backoff × 2 streams — also empirically validating the `retry_backoff_s=0.5` default corrected in the second review pass). (3) A server that always 500s confirmed `DeliveryError` is raised cleanly after exhausting retries (6 attempts = 1 + `max_retries=5`), but also surfaced that **`end_run` is never called when delivery permanently fails** — the run stays un-ended on the server with no failure marker, and the CLI's own exit code/exception message is the only signal anything went wrong. This isn't a bug to fix: marking a partial run as cleanly "ended" would misrepresent it, and adding a "failed" status would mean extending Balise's ingest contract, which Global Constraints explicitly rules out ("Any Balise-specific coupling: integration is contract-only"). Documented here so whoever operates Mirage against a real Balise instance knows a crashed run needs to be identified by the CLI's own failure output, not by querying run state.
+- **Sixth review pass — Balise auth staleness + independent Codex cross-check, fixed**: Balise's own auth commit (`726a222`, after this plan's first five passes) now requires `X-API-Key` on every route except `/health`; `MIRAGE_OVERVIEW.md`'s Generic Ingest Client section and Task 9's integration test both still assumed Balise had no auth. Fixed: `IngestClient` construction in Task 9's tests now passes `api_key` (new `MIRAGE_TEST_BALISE_API_KEY` env var, defaulting to Balise's own dev default `balise-dev-key`), and the raw `httpx.get` calls in that same task now send `X-API-Key`. A follow-up, independent read-only review by Codex against both repos' current code (not just this doc) surfaced further real bugs the first five passes missed, all fixed in this pass: (1) `_time_steps` (Task 2) used `round(duration_s / dt)`, which can emit a sample past `duration_s` for non-exact durations and disagreed with Task 9's own `int(duration_s * hz) + 1` expected-count formula — changed to match that formula exactly. (2) `generate_imu_samples` (Task 2) centered its finite-difference stencil at `t=0` by clamping `t_prev` to `t` itself, producing a spurious huge first-sample acceleration instead of ~0 — fixed with a forward second-difference at the lower boundary. (3) Same function subtracted raw wrapped yaw values to get gyro rate, which spikes hugely whenever heading crosses the +-pi boundary — true of every `loop` trajectory — fixed with a wrapped-angle-difference helper. Both (2) and (3) are covered by new regression tests. (4) `network_drop_active` (Task 5) used an inclusive-both-ends window, inconsistent with `sensor_dropout`'s half-open `[t, t+duration_s)` convention (Task 3) — aligned to half-open; verified this doesn't change either of Task 5's existing boundary-test outcomes. (5) `load_scenario` (Task 6) only wrapped `KeyError`, so an empty YAML file (`raw` is `None`), a non-mapping section, or an unknown fault type (a bare `ValueError` from `FaultEvent`) would all leak past its documented "always raises `ScenarioError`" contract — widened the except clause and added two regression tests. (6) `IngestClient.create_run`'s `source_type` was typed as plain `str`; Balise's actual schema restricts it to `Literal["real", "sim"]` and rejects anything else with 422 — tightened the type to match. (7) The CLI's `--api-key` option was annotated `str` with a `None` default, contradicting its own type — corrected to `str | None`. Two findings reviewed and explicitly not changed: Codex noted overlapping `sensor_dropout` windows only advance the first matching fault's counter (order-dependent, undocumented) and that the mocked `RunOut` response fixtures in Task 7's tests are incomplete shapes — both are real but low-severity (an unusual scenario shape in the first case; no runtime impact in the second, since the client only ever reads `resp.json()["id"]`), so left as-is rather than adding scope for edge cases Phase A doesn't need.

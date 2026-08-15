@@ -34,7 +34,7 @@ Schedules faults at specific times in the scenario timeline and applies them dur
 - **Sensor noise/dropout spikes** — a burst of unusually noisy or missing samples mid-run, independent of any network fault.
 
 ### 5. Generic Ingest Client
-Mirage owns its own client implementing retry-on-failure buffering and resend-with-unchanged-`batch_id` — this is *not* an import of Balise's code. It targets a configurable base URL with an optional API-key header (supported from day one, even though Balise itself doesn't require auth yet), and it implements nothing more than the documented contract below. Any backend satisfying that contract is a valid Mirage target, Balise or otherwise.
+Mirage owns its own client implementing retry-on-failure buffering and resend-with-unchanged-`batch_id` — this is *not* an import of Balise's code. It targets a configurable base URL with an optional API-key header (Balise now requires this on every route except `/health`, so this isn't optional in practice against Balise itself — it's kept as an optional client parameter because a future target might not require one), and it implements nothing more than the documented contract below. Any backend satisfying that contract is a valid Mirage target, Balise or otherwise.
 
 ### 6. CLI
 ```
