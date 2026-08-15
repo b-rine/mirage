@@ -1,0 +1,26 @@
+# A 3-minute loop with scattered delivery faults for recovery regression testing.
+name: network-flaky-loop
+duration_s: 180
+trajectory:
+  type: loop
+  radius_m: 8
+  speed_mps: 1.5
+sensors:
+  pose_hz: 30
+  imu_hz: 200
+  noise:
+    pose_std_m: 0.02
+    imu_accel_std: 0.05
+    imu_gyro_std: 0.01
+faults:
+  - t: 30
+    type: network_drop
+    duration_s: 5
+  - t: 90
+    type: network_drop
+    duration_s: 8
+  - t: 120
+    type: duplicate_batch
+  - t: 150
+    type: network_drop
+    duration_s: 3

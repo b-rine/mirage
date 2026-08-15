@@ -1,0 +1,18 @@
+# A tight, fast loop at elevated sample rates for kinematic stress testing.
+name: sharp-maneuver
+duration_s: 20
+trajectory:
+  type: loop
+  radius_m: 2
+  speed_mps: 3.0
+sensors:
+  pose_hz: 50
+  imu_hz: 400
+  noise:
+    pose_std_m: 0.01
+    imu_accel_std: 0.05
+    imu_gyro_std: 0.01
+faults:
+  - t: 8
+    type: sensor_dropout
+    duration_s: 2
