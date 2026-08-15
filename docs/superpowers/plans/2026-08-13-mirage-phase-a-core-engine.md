@@ -1786,6 +1786,18 @@ from mirage.scenario import Scenario, load_scenario
 app = typer.Typer()
 
 
+# Typer collapses a single-command app into "no subcommand name needed" mode
+# (so `mirage scenario.yaml --target ...` would work but `mirage run
+# scenario.yaml --target ...` would not — "run" gets swallowed as the
+# scenario_path argument instead of being recognized as a subcommand).
+# Registering any callback forces Typer to keep `run` as a real subcommand,
+# matching the documented CLI contract (`mirage run scenario.yaml --target
+# <url>`, MIRAGE_OVERVIEW.md).
+@app.callback()
+def callback() -> None:
+    """Mirage: synthetic sensor-stream generator."""
+
+
 def _build_client(base_url: str, api_key: str | None) -> IngestClient:
     return IngestClient(base_url=base_url, api_key=api_key)
 
@@ -2020,3 +2032,4 @@ git commit -m "test: add live integration tests against Balise for network-drop 
 - **Interfaces/implementation mismatches caught in third review pass, fixed**: two task "Interfaces" contracts had drifted from their own Step 3 implementations — an agentic worker following the Interfaces line strictly would have built the wrong thing. (1) Task 7's `send_batch` Interfaces line documented `retry_backoff_s: float = 0.0`, but the implementation defaults it to `0.5`; a real (unseeded) run would silently sleep 0.5s between retries even though the documented contract implied no delay. (2) Task 8's `execute_scenario` Interfaces line omitted the `rng: random.Random | None = None` parameter entirely, even though the implementation, and Task 8's own tests, depend on it for determinism. Both Interfaces lines now match their implementations exactly. Also brought `SensorConfig`'s Interfaces line in line with the rest of the doc's convention of showing field defaults (`noise: NoiseConfig = NoiseConfig()`).
 - **Test-count error caught in fourth review pass, fixed**: Task 1's Step 7 claimed `Expected: PASS (10 tests)`, but the Step 4 test block only defines 9 `def test_` functions (verified by grep against every task, not by eye — all other tasks' stated counts were exact). Following the plan literally, an agentic worker seeing 9 pass instead of 10 could wrongly assume a test failed to collect. Corrected to 9.
 - **Clarification added, no code change**: `network_drop` (Task 5/7) is implemented as each batch overlapping the fault window independently failing its first send attempt and retrying — not a literal socket-level connectivity cut with one buffer-and-flush recovery, despite `MIRAGE_OVERVIEW.md`'s narrative framing ("the client loses connectivity for a window, then must recover and deliver the backlog"). The observable outcome is equivalent (all data for the window eventually lands, verified by Task 9's integration test), so this isn't a bug — just noted in Global Constraints so a future reader doesn't expect real network-partition semantics from the plan alone.
+- **Real bug caught by actually executing the plan's own code (fourth review pass), fixed**: all prior passes were read-through review; this pass extracted every code block into a real scratch package and ran the actual test suite. 51 of 52 unit tests passed on the first try, but `test_cli_run_command_invokes_pipeline` (Task 8) failed with `SystemExit(2)` / "Got unexpected extra argument(s)". Root cause: `typer.Typer()` silently collapses to single-command mode when only one `@app.command()` is registered, so `mirage run scenario.yaml --target <url>` — the exact syntax documented in `MIRAGE_OVERVIEW.md` and this plan's own Global Constraints — does not work as written; Typer treats `"run"` as the value of the `scenario_path` argument instead of a subcommand name, and rejects the real path as an unexpected extra argument. Confirmed via the real installed console-script entry point too (`mirage run ... --target ...` failed identically outside the test harness). Fixed by registering an empty `@app.callback()`, which forces Typer to keep `run` as an explicit subcommand; re-ran the full suite after the fix — 51 passed, 2 skipped (integration tests, no live Balise available), and the real CLI now parses correctly and proceeds to actual execution. This is exactly the class of bug read-through review is bad at catching (it requires knowing a specific third-party library's collapsing behavior, not just reading the code), which is why this pass moved to execution-based verification.
