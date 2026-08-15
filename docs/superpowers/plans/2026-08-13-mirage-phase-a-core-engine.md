@@ -967,6 +967,22 @@ def test_plan_delivery_swaps_order_for_out_of_order_fault():
     schedule = FaultSchedule([FaultEvent(t=0.5, type="out_of_order")])
     actions = plan_delivery(batches, schedule)
     assert [a.batch.batch_id for a in actions] == ["b", "a", "c"]
+
+
+def test_plan_delivery_adjacent_out_of_order_faults_do_not_cascade():
+    # Fault at t=0.5 claims batch "a" (index 0); fault at t=1.5 claims batch
+    # "b" (index 1) — both faults want to swap through "b", but a batch may
+    # only participate in one swap, so the second claim is dropped rather
+    # than cascading into a multi-position shuffle.
+    batches = [_batch(0.0, 1.0, "a"), _batch(1.0, 2.0, "b"), _batch(2.0, 3.0, "c")]
+    schedule = FaultSchedule(
+        [
+            FaultEvent(t=0.5, type="out_of_order"),
+            FaultEvent(t=1.5, type="out_of_order"),
+        ]
+    )
+    actions = plan_delivery(batches, schedule)
+    assert [a.batch.batch_id for a in actions] == ["b", "a", "c"]
 ```
 
 - [ ] **Step 2: Run tests to verify they fail**
@@ -1031,21 +1047,28 @@ def plan_delivery(batches: list[Batch], schedule: FaultSchedule) -> list[Deliver
     # Decide which positions swap *before* mutating anything: computing this
     # from the original `batches` list (rather than iterating `actions` while
     # swapping it in place) avoids a single fault cascading into repeated
-    # swaps of the same element.
+    # swaps of the same element. `swapped` additionally guards against two
+    # *adjacent* out_of_order faults both claiming the same batch — each
+    # batch participates in at most one swap, so adjacent faults never
+    # cascade into a multi-position shuffle.
     swap_indices = [
         i
         for i, b in enumerate(batches)
         if schedule.out_of_order_at(b) and i + 1 < len(batches)
     ]
+    swapped: set[int] = set()
     for i in swap_indices:
+        if i in swapped or i + 1 in swapped:
+            continue
         actions[i], actions[i + 1] = actions[i + 1], actions[i]
+        swapped.update({i, i + 1})
     return actions
 ```
 
 - [ ] **Step 4: Run tests to verify they pass**
 
 Run: `pytest tests/test_delivery.py -v`
-Expected: PASS (8 tests)
+Expected: PASS (9 tests)
 
 - [ ] **Step 5: Commit**
 
@@ -1121,6 +1144,28 @@ sensors:
   imu_hz: 50
 """
 
+MISSING_TRAJECTORY_PARAM_SCENARIO = """
+name: broken
+duration_s: 10
+trajectory:
+  type: loop
+  speed_mps: 1.0
+sensors:
+  pose_hz: 10
+  imu_hz: 50
+"""
+
+MISSING_SENSOR_FIELD_SCENARIO = """
+name: broken
+duration_s: 10
+trajectory:
+  type: loop
+  radius_m: 5
+  speed_mps: 1.0
+sensors:
+  pose_hz: 10
+"""
+
 UNKNOWN_TRAJECTORY_SCENARIO = """
 name: broken
 duration_s: 10
@@ -1163,6 +1208,26 @@ def test_load_scenario_defaults_noise_to_zero_when_omitted(tmp_path):
 def test_load_scenario_missing_required_field_raises(tmp_path):
     path = tmp_path / "scenario.yaml"
     path.write_text(MISSING_FIELD_SCENARIO)
+
+    with pytest.raises(ScenarioError):
+        load_scenario(str(path))
+
+
+def test_load_scenario_missing_trajectory_param_raises(tmp_path):
+    # radius_m omitted for a `loop` trajectory — must raise ScenarioError,
+    # not a bare KeyError, same as a missing top-level field.
+    path = tmp_path / "scenario.yaml"
+    path.write_text(MISSING_TRAJECTORY_PARAM_SCENARIO)
+
+    with pytest.raises(ScenarioError):
+        load_scenario(str(path))
+
+
+def test_load_scenario_missing_sensor_field_raises(tmp_path):
+    # imu_hz omitted from sensors — must raise ScenarioError, not a bare
+    # KeyError.
+    path = tmp_path / "scenario.yaml"
+    path.write_text(MISSING_SENSOR_FIELD_SCENARIO)
 
     with pytest.raises(ScenarioError):
         load_scenario(str(path))
@@ -1257,36 +1322,44 @@ def load_scenario(path: str) -> Scenario:
     with open(path) as f:
         raw = yaml.safe_load(f)
 
+    # Every required-field lookup — top-level and nested (trajectory params,
+    # sensor rates, fault fields) — must go through this one try block so a
+    # missing field anywhere in the document raises ScenarioError, never a
+    # bare KeyError. Building the trajectory and sensor config lives inside
+    # the block for exactly this reason: `_build_trajectory` and the
+    # `sensors_raw[...]` lookups below can each raise their own KeyError for
+    # a missing type-specific param (e.g. `radius_m`) or sensor rate (e.g.
+    # `imu_hz`).
     try:
         name = raw["name"]
         duration_s = float(raw["duration_s"])
         sensors_raw = raw["sensors"]
         trajectory_raw = raw["trajectory"]
+
+        trajectory = _build_trajectory(trajectory_raw, duration_s)
+
+        noise_raw = sensors_raw.get("noise", {})
+        noise = NoiseConfig(
+            pose_std_m=noise_raw.get("pose_std_m", 0.0),
+            imu_accel_std=noise_raw.get("imu_accel_std", 0.0),
+            imu_gyro_std=noise_raw.get("imu_gyro_std", 0.0),
+        )
+        sensors = SensorConfig(
+            pose_hz=float(sensors_raw["pose_hz"]),
+            imu_hz=float(sensors_raw["imu_hz"]),
+            noise=noise,
+        )
+
+        faults = [
+            FaultEvent(
+                t=float(f["t"]),
+                type=f["type"],
+                duration_s=float(f.get("duration_s", 0.0)),
+            )
+            for f in raw.get("faults", [])
+        ]
     except KeyError as e:
         raise ScenarioError(f"Scenario missing required field: {e}") from e
-
-    trajectory = _build_trajectory(trajectory_raw, duration_s)
-
-    noise_raw = sensors_raw.get("noise", {})
-    noise = NoiseConfig(
-        pose_std_m=noise_raw.get("pose_std_m", 0.0),
-        imu_accel_std=noise_raw.get("imu_accel_std", 0.0),
-        imu_gyro_std=noise_raw.get("imu_gyro_std", 0.0),
-    )
-    sensors = SensorConfig(
-        pose_hz=float(sensors_raw["pose_hz"]),
-        imu_hz=float(sensors_raw["imu_hz"]),
-        noise=noise,
-    )
-
-    faults = [
-        FaultEvent(
-            t=float(f["t"]),
-            type=f["type"],
-            duration_s=float(f.get("duration_s", 0.0)),
-        )
-        for f in raw.get("faults", [])
-    ]
 
     return Scenario(
         name=name,
@@ -1300,7 +1373,7 @@ def load_scenario(path: str) -> Scenario:
 - [ ] **Step 4: Run tests to verify they pass**
 
 Run: `pytest tests/test_scenario.py -v`
-Expected: PASS (4 tests)
+Expected: PASS (6 tests)
 
 - [ ] **Step 5: Commit**
 
@@ -1940,3 +2013,6 @@ git commit -m "test: add live integration tests against Balise for network-drop 
 - **Field names**: verified directly against Balise's live `app/schemas.py` (`PoseRecord`, `ImuRecord`, `RunCreate`, `RunUpdate`) rather than assumed from the overview doc — caught that ending a run is `PATCH {"mark_ended": true}`, not a bare `ended_at` timestamp.
 - **Type consistency**: `Batch`, `FaultEvent`, `PoseSample`/`ImuSample`, and `DeliveryAction` are each defined exactly once and only ever imported downstream, so signatures can't drift between tasks.
 - **Bug caught in review**: Task 5's original `plan_delivery` mutated `actions` in place while iterating it with `enumerate`, which would cascade a single `out_of_order` fault into two swaps instead of one (traced through `test_plan_delivery_swaps_order_for_out_of_order_fault` by hand: `[a,b,c]` would incorrectly become `[b,c,a]` instead of `[b,a,c]`). Fixed by computing swap indices from the original, unmutated `batches` list before applying any swaps to `actions`.
+- **Bug caught in second review pass, fixed**: Task 6's original `load_scenario` only wrapped the *top-level* required-field lookups (`name`, `duration_s`, `sensors`, `trajectory`) in the `KeyError → ScenarioError` conversion. Nested required fields — trajectory-type-specific params (`radius_m`, `speed_mps`, `bounds_m`, `seed`, ...) read inside `_build_trajectory`, and `sensors_raw["pose_hz"]`/`["imu_hz"]` — were read outside that block, so a scenario missing one of them raised a bare `KeyError` instead of the documented `ScenarioError`, breaking `load_scenario`'s error contract and surfacing a raw traceback to CLI users. Fixed by moving trajectory/sensor/fault construction inside the same `try` block. Covered by `test_load_scenario_missing_trajectory_param_raises` and `test_load_scenario_missing_sensor_field_raises`.
+- **Edge case caught in second review pass, fixed**: Task 5's `plan_delivery` swap logic, even after the first fix, could still cascade if two *adjacent* batches each had their own `out_of_order` fault — e.g. faults claiming index 0 and index 1 would swap `(0,1)` then `(1,2)`, moving one batch two positions instead of the intended one-position swaps. Fixed by tracking already-swapped positions and skipping any swap that would touch a batch a second time, so each batch participates in at most one swap regardless of how many adjacent faults claim it. Covered by `test_plan_delivery_adjacent_out_of_order_faults_do_not_cascade`.
+- **Design tradeoffs reviewed and accepted, not changed**: (1) `generate_pose_samples` (Task 2) perturbs position (x/y/z) but not orientation — consistent with the overview's "simple Gaussian, no bias/drift" scope for v1; orientation noise is deferred, not forgotten. (2) `IngestClient` (Task 7) only retries `send_batch`; `create_run`/`end_run` have no retry logic, since the overview scopes fault injection to batch delivery specifically, not run-lifecycle calls. Both are intentional Phase A scope limits, not bugs.
