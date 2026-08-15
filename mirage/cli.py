@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import random
+from pathlib import Path
 
 import typer
 
@@ -10,7 +11,7 @@ from mirage.client import IngestClient
 from mirage.delivery import FaultSchedule, plan_delivery
 from mirage.faults import apply_sensor_dropout
 from mirage.noise import generate_imu_samples, generate_pose_samples
-from mirage.scenario import Scenario, load_scenario
+from mirage.scenario import Scenario, ScenarioError, load_scenario
 
 app = typer.Typer()
 
@@ -25,6 +26,83 @@ app = typer.Typer()
 @app.callback()
 def callback() -> None:
     """Mirage: synthetic sensor-stream generator."""
+
+
+scenarios_app = typer.Typer(help="Discover and inspect scenario files.")
+app.add_typer(scenarios_app, name="scenarios")
+
+
+def _scenario_files(directory: str) -> list[Path]:
+    dir_path = Path(directory)
+    if not dir_path.is_dir():
+        return []
+    return sorted(dir_path.glob("*.yaml")) + sorted(dir_path.glob("*.yml"))
+
+
+def _format_trajectory_params(trajectory) -> dict:
+    return {k: v for k, v in vars(trajectory).items() if not k.startswith("_")}
+
+
+@scenarios_app.command("list")
+def scenarios_list(
+    scenario_dir: str = typer.Option(
+        "scenarios", "--dir", help="Directory to scan for scenario YAML files"
+    ),
+) -> None:
+    files = _scenario_files(scenario_dir)
+    if not files:
+        typer.echo(f"No scenario files found in '{scenario_dir}'.")
+        return
+    for path in files:
+        try:
+            scenario = load_scenario(str(path))
+        except ScenarioError as e:
+            typer.echo(f"{path.stem}: (invalid: {e})")
+            continue
+        typer.echo(
+            f"{scenario.name}: duration_s={scenario.duration_s}, "
+            f"faults={len(scenario.faults)} ({path.name})"
+        )
+
+
+@scenarios_app.command("show")
+def scenarios_show(
+    name: str = typer.Argument(
+        ..., help="Scenario filename stem (e.g. 'network-flaky-loop' for network-flaky-loop.yaml)"
+    ),
+    scenario_dir: str = typer.Option(
+        "scenarios", "--dir", help="Directory to look for '<name>.yaml' or '<name>.yml' in"
+    ),
+) -> None:
+    path = None
+    for ext in (".yaml", ".yml"):
+        candidate = Path(scenario_dir) / f"{name}{ext}"
+        if candidate.is_file():
+            path = candidate
+            break
+    if path is None:
+        typer.echo(f"No scenario file named '{name}.yaml' (or .yml) found in '{scenario_dir}'.")
+        raise typer.Exit(code=1)
+
+    scenario = load_scenario(str(path))
+    typer.echo(f"name: {scenario.name}")
+    typer.echo(f"duration_s: {scenario.duration_s}")
+    typer.echo(
+        f"trajectory: {type(scenario.trajectory).__name__} "
+        f"{_format_trajectory_params(scenario.trajectory)}"
+    )
+    typer.echo(f"sensors: pose_hz={scenario.sensors.pose_hz}, imu_hz={scenario.sensors.imu_hz}")
+    typer.echo(
+        f"noise: pose_std_m={scenario.sensors.noise.pose_std_m}, "
+        f"imu_accel_std={scenario.sensors.noise.imu_accel_std}, "
+        f"imu_gyro_std={scenario.sensors.noise.imu_gyro_std}"
+    )
+    if scenario.faults:
+        typer.echo("faults:")
+        for f in scenario.faults:
+            typer.echo(f"  t={f.t} type={f.type} duration_s={f.duration_s}")
+    else:
+        typer.echo("faults: (none)")
 
 
 def _build_client(base_url: str, api_key: str | None) -> IngestClient:
