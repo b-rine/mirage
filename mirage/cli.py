@@ -16,13 +16,8 @@ from mirage.scenario import Scenario, ScenarioError, load_scenario
 app = typer.Typer()
 
 
-# Typer collapses a single-command app into "no subcommand name needed" mode
-# (so `mirage scenario.yaml --target ...` would work but `mirage run
-# scenario.yaml --target ...` would not — "run" gets swallowed as the
-# scenario_path argument instead of being recognized as a subcommand).
-# Registering any callback forces Typer to keep `run` as a real subcommand,
-# matching the documented CLI contract (`mirage run scenario.yaml --target
-# <url>`, MIRAGE_OVERVIEW.md).
+# forces Typer to keep "run" as a real subcommand (it collapses to
+# single-command mode with only one @app.command() otherwise)
 @app.callback()
 def callback() -> None:
     """Mirage: synthetic sensor-stream generator."""

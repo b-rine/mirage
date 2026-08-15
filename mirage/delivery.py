@@ -19,8 +19,7 @@ class FaultSchedule:
         self.faults = faults
 
     def network_drop_active(self, batch: Batch) -> bool:
-        # Half-open fault window [f.t, f_end), consistent with sensor_dropout's
-        # convention (Task 3) rather than an inclusive-both-ends window.
+        # half-open [f.t, f_end), matching sensor_dropout's convention
         for f in self.faults:
             if f.type != "network_drop":
                 continue
@@ -51,13 +50,8 @@ def plan_delivery(batches: list[Batch], schedule: FaultSchedule) -> list[Deliver
         )
         for b in batches
     ]
-    # Decide which positions swap *before* mutating anything: computing this
-    # from the original `batches` list (rather than iterating `actions` while
-    # swapping it in place) avoids a single fault cascading into repeated
-    # swaps of the same element. `swapped` additionally guards against two
-    # *adjacent* out_of_order faults both claiming the same batch — each
-    # batch participates in at most one swap, so adjacent faults never
-    # cascade into a multi-position shuffle.
+    # compute swaps from the original list, not while mutating actions,
+    # so one fault can't cascade into repeated swaps of the same batch
     swap_indices = [
         i
         for i, b in enumerate(batches)

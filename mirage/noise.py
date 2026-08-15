@@ -33,10 +33,7 @@ class ImuSample:
 
 def _time_steps(duration_s: float, hz: float) -> list[float]:
     dt = 1.0 / hz
-    # int(duration_s * hz), not round(duration_s / dt): rounding can emit a
-    # sample past duration_s for non-exact durations (e.g. duration_s=1.06,
-    # hz=10 would round up to a spurious t=1.1 sample). This also matches the
-    # expected-count formula the integration tests use (Task 9).
+    # avoids round()'s occasional overshoot past duration_s
     n = int(duration_s * hz) + 1
     return [i * dt for i in range(n)]
 
@@ -71,12 +68,7 @@ def _yaw(pose) -> float:
 
 
 def _wrapped_angle_diff(a: float, b: float) -> float:
-    """Shortest signed angular difference a - b, wrapped to [-pi, pi].
-
-    Subtracting raw wrapped yaw values breaks down whenever heading crosses
-    the +-pi boundary (e.g. every loop trajectory does) -- the raw difference
-    jumps by ~2*pi even though the true angular rate is small and continuous.
-    """
+    """Shortest signed angular difference a - b, wrapped to [-pi, pi] (raw subtraction breaks at the +-pi crossing)."""
     return math.atan2(math.sin(a - b), math.cos(a - b))
 
 
@@ -92,10 +84,7 @@ def generate_imu_samples(
     samples = []
     for t in _time_steps(duration_s, imu_hz):
         if t - eps < 0.0:
-            # Forward second difference at the lower boundary: centering the
-            # stencil at t=0 would clamp t_prev to t itself (a zero-width
-            # interval), producing a spurious huge acceleration on the very
-            # first sample instead of the true near-zero value.
+            # forward difference: centering at t=0 gives a zero-width interval
             p0 = trajectory.pose_at(t)
             p1 = trajectory.pose_at(t + eps)
             p2 = trajectory.pose_at(t + 2 * eps)
