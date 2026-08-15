@@ -68,17 +68,10 @@ def _build_trajectory(traj_cfg: dict, duration_s: float) -> Trajectory:
 
 def load_scenario(path: str) -> Scenario:
     with open(path) as f:
-        raw = yaml.safe_load(f)
+        raw_text = f.read()
 
-    # Every required-field lookup — top-level and nested (trajectory params,
-    # sensor rates, fault fields) — must go through this one try block so a
-    # missing field anywhere in the document raises ScenarioError, never a
-    # bare KeyError. Building the trajectory and sensor config lives inside
-    # the block for exactly this reason: `_build_trajectory` and the
-    # `sensors_raw[...]` lookups below can each raise their own KeyError for
-    # a missing type-specific param (e.g. `radius_m`) or sensor rate (e.g.
-    # `imu_hz`).
     try:
+        raw = yaml.safe_load(raw_text)
         name = raw["name"]
         duration_s = float(raw["duration_s"])
         sensors_raw = raw["sensors"]
@@ -103,19 +96,8 @@ def load_scenario(path: str) -> Scenario:
             )
             for f in raw.get("faults", [])
         ]
-    except (KeyError, TypeError, AttributeError, ValueError) as e:
-        # KeyError: a required field is missing anywhere in the document.
-        # TypeError: the document is empty (raw is None) or a required
-        # section isn't the shape expected (e.g. a list where a mapping is
-        # expected). AttributeError: a section that should be a mapping is
-        # some other type (e.g. `sensors: "oops"`, whose .get() doesn't
-        # exist). ValueError: covers FaultEvent's own unknown-fault-type
-        # check (and ScenarioError itself, raised by _build_trajectory for an
-        # unknown trajectory type, is a ValueError subclass -- re-wrapping it
-        # here is redundant but harmless). Every one of these is a malformed
-        # *input file* problem, not a programming bug, so all of them must
-        # surface as ScenarioError -- never a bare exception -- per this
-        # function's documented contract.
+    except (KeyError, TypeError, AttributeError, ValueError, yaml.YAMLError) as e:
+        # any malformed-input shape (missing field, empty doc, wrong type, bad YAML) -> ScenarioError
         raise ScenarioError(f"Invalid or malformed scenario file: {e}") from e
 
     return Scenario(

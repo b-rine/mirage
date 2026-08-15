@@ -170,3 +170,10 @@ def test_load_scenario_unknown_fault_type_raises(tmp_path):
     path.write_text(UNKNOWN_FAULT_TYPE_SCENARIO)
     with pytest.raises(ScenarioError):
         load_scenario(str(path))
+
+
+def test_load_scenario_invalid_yaml_syntax_raises_scenario_error(tmp_path):
+    path = tmp_path / "scenario.yaml"
+    path.write_text("name: broken\n  bad indent: [unclosed")
+    with pytest.raises(ScenarioError):
+        load_scenario(str(path))
