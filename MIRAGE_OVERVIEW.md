@@ -9,6 +9,12 @@ Two phases, split because they have genuinely different scope and dependencies:
 - **Phase A** — trajectory + noise + fault-injection engine. No GPU, no rendering. Build this now.
 - **Phase B** — Isaac Sim integration for photorealistic rendering and per-frame ground truth, enabling real VIO accuracy validation. GPU-dependent, built later on top of Phase A's concepts.
 
+## Status (as of 2026-08-15)
+
+Phase A is done, including the scenario-library stretch goal (`network-flaky-loop`, `long-duration-stress`, `sharp-maneuver` in `scenarios/`). Open items:
+- Live integration tests against a real Balise instance exist (`MIRAGE_TEST_BALISE_URL=... pytest`) but are opt-in/env-gated — confirm they've actually been run end-to-end recently, not just the unit suite.
+- Phase B (Isaac Sim) is intentionally not started — GPU-dependent, sequenced later.
+
 ## Why This Matters
 
 You can't easily pressure-test Balise (or, later, Étiquette/Escadrille) without a lot of real capture time on real hardware, and real VIO runs have no ground truth to measure accuracy against unless you deliberately engineer a reference (e.g. a loop-closure walk). Mirage solves both: it can generate as many synthetic runs as you want, on demand, including specific hard cases (a network drop at a precise moment, a scripted near-collision) that are awkward or risky to reproduce physically — and, once Phase B exists, it can produce ground-truth-labeled synthetic camera data to actually score VIO accuracy rather than eyeball it.
