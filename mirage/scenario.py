@@ -67,6 +67,7 @@ class Scenario:
     trajectory: Trajectory
     sensors: SensorConfig
     faults: list[FaultEvent]
+    seed: int | None = None
 
 
 def _build_trajectory(traj_cfg: dict, duration_s: float) -> Trajectory:
@@ -138,6 +139,9 @@ def load_scenario(path: str) -> Scenario:
             noise=noise,
         )
         faults = [_build_fault(f) for f in raw.get("faults", [])]
+        seed = raw.get("seed")
+        if seed is not None and not isinstance(seed, int):
+            raise ScenarioError(f"'seed' must be an integer, got {seed!r}")
     except ScenarioError:
         raise
     except (KeyError, TypeError, AttributeError, ValueError, yaml.YAMLError) as e:
@@ -150,4 +154,5 @@ def load_scenario(path: str) -> Scenario:
         trajectory=trajectory,
         sensors=sensors,
         faults=faults,
+        seed=seed,
     )

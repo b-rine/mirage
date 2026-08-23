@@ -92,6 +92,7 @@ def scenarios_show(
         _fail(str(e))
     typer.echo(f"name: {scenario.name}")
     typer.echo(f"duration_s: {scenario.duration_s}")
+    typer.echo(f"seed: {scenario.seed if scenario.seed is not None else '(unseeded)'}")
     typer.echo(
         f"trajectory: {type(scenario.trajectory).__name__} "
         f"{_format_trajectory_params(scenario.trajectory)}"
@@ -119,8 +120,10 @@ def execute_scenario(
     client: IngestClient,
     rng: random.Random | None = None,
     platform: str = "mirage-sim",
+    seed: int | None = None,
 ) -> dict:
-    rng = rng or random.Random()
+    effective_seed = seed if seed is not None else scenario.seed
+    rng = rng or random.Random(effective_seed)
     noise = scenario.sensors.noise
 
     pose_samples = generate_pose_samples(
@@ -164,7 +167,12 @@ def execute_scenario(
 
     client.end_run(run_id)
 
-    return {"run_id": run_id, "poses_sent": sent["poses"], "imu_sent": sent["imu"]}
+    return {
+        "run_id": run_id,
+        "poses_sent": sent["poses"],
+        "imu_sent": sent["imu"],
+        "seed": effective_seed,
+    }
 
 
 @app.command()
@@ -172,6 +180,9 @@ def run(
     scenario_path: str = typer.Argument(..., help="Path to a scenario YAML file"),
     target: str = typer.Option(..., "--target", help="Base URL of the ingest backend"),
     api_key: str | None = typer.Option(None, "--api-key", help="Optional API key for the target"),
+    seed: int | None = typer.Option(
+        None, "--seed", help="Override the scenario's own seed for reproducible noise"
+    ),
 ) -> None:
     try:
         scenario = load_scenario(scenario_path)
@@ -180,7 +191,7 @@ def run(
 
     client = _build_client(target, api_key)
     try:
-        summary = execute_scenario(scenario, client)
+        summary = execute_scenario(scenario, client, seed=seed)
     except DeliveryError as e:
         _fail(str(e))
     except httpx.HTTPError as e:
