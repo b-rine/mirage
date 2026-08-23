@@ -10,7 +10,7 @@ import typer
 
 from mirage.batch import build_imu_batches, build_pose_batches
 from mirage.client import DeliveryError, IngestClient
-from mirage.delivery import FaultSchedule, plan_delivery
+from mirage.delivery import FaultSchedule, plan_delivery, triggered_faults
 from mirage.faults import apply_sensor_dropout
 from mirage.noise import generate_imu_samples, generate_pose_samples
 from mirage.scenario import Scenario, ScenarioError, load_scenario, scenario_config_json
@@ -144,6 +144,10 @@ def execute_scenario(
         scenario.faults,
     )
 
+    # captured before dropout thins them, so a dropout window still counts as
+    # triggered even if it removed every sample in range
+    generated_times = [s.t for s in pose_samples] + [s.t for s in imu_samples]
+
     pose_samples = apply_sensor_dropout(pose_samples, scenario.faults)
     imu_samples = apply_sensor_dropout(imu_samples, scenario.faults)
 
@@ -153,6 +157,8 @@ def execute_scenario(
     schedule = FaultSchedule(scenario.faults)
     pose_actions = plan_delivery(pose_batches, schedule)
     imu_actions = plan_delivery(imu_batches, schedule)
+
+    fired = triggered_faults(scenario.faults, pose_batches + imu_batches, generated_times)
 
     run_id = client.create_run(
         platform=platform,
@@ -180,6 +186,7 @@ def execute_scenario(
         "poses_sent": sent["poses"],
         "imu_sent": sent["imu"],
         "seed": effective_seed,
+        "faults_triggered": fired,
     }
 
 
@@ -204,9 +211,14 @@ def run(
         _fail(str(e))
     except httpx.HTTPError as e:
         _fail(f"could not reach target '{target}': {e}")
+    fired = summary["faults_triggered"]
+    fired_text = (
+        ", ".join(f"{name} x{count}" for name, count in sorted(fired.items())) if fired else "none"
+    )
     typer.echo(
         f"Run {summary['run_id']} complete: "
-        f"{summary['poses_sent']} pose records, {summary['imu_sent']} imu records sent."
+        f"{summary['poses_sent']} pose records, {summary['imu_sent']} imu records sent; "
+        f"faults triggered: {fired_text}; no unrecovered errors."
     )
 
 

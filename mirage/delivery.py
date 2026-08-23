@@ -4,7 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from mirage.batch import Batch
-from mirage.faults import FaultEvent
+from mirage.faults import DATA_FAULT_TYPES, FaultEvent
 
 
 @dataclass
@@ -75,3 +75,28 @@ def plan_delivery(batches: list[Batch], schedule: FaultSchedule) -> list[Deliver
     # network allows, so "late" means "arrives after every batch generated
     # after it"
     return [a for a in actions if not a.late] + [a for a in actions if a.late]
+
+
+def triggered_faults(
+    faults: list[FaultEvent], batches: list[Batch], sample_times: list[float]
+) -> dict[str, int]:
+    """How many faults of each type actually fired — a different number from
+    how many the scenario configures (one scheduled past `duration_s` never
+    intersects any data)."""
+    counts: dict[str, int] = {}
+    for fault in faults:
+        one = FaultSchedule([fault])
+        if fault.type in DATA_FAULT_TYPES:
+            fired = any(fault.active_at(t) for t in sample_times)
+        elif fault.type == "network_drop":
+            fired = any(one.network_drop_active(b) for b in batches)
+        elif fault.type == "duplicate_batch":
+            fired = any(one.duplicate_at(b) for b in batches)
+        elif fault.type == "out_of_order":
+            # the last batch has nothing to swap with
+            fired = any(one.out_of_order_at(b) for b in batches[:-1])
+        else:
+            fired = any(one.late_delivery_at(b) for b in batches)
+        if fired:
+            counts[fault.type] = counts.get(fault.type, 0) + 1
+    return counts
