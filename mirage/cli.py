@@ -3,17 +3,24 @@ from __future__ import annotations
 
 import random
 from pathlib import Path
+from typing import NoReturn
 
+import httpx
 import typer
 
 from mirage.batch import build_imu_batches, build_pose_batches
-from mirage.client import IngestClient
+from mirage.client import DeliveryError, IngestClient
 from mirage.delivery import FaultSchedule, plan_delivery
 from mirage.faults import apply_sensor_dropout
 from mirage.noise import generate_imu_samples, generate_pose_samples
 from mirage.scenario import Scenario, ScenarioError, load_scenario
 
 app = typer.Typer()
+
+
+def _fail(message: str) -> NoReturn:
+    typer.echo(f"Error: {message}")
+    raise typer.Exit(code=1)
 
 
 # forces Typer to keep "run" as a real subcommand (it collapses to
@@ -79,7 +86,10 @@ def scenarios_show(
         typer.echo(f"No scenario file named '{name}.yaml' (or .yml) found in '{scenario_dir}'.")
         raise typer.Exit(code=1)
 
-    scenario = load_scenario(str(path))
+    try:
+        scenario = load_scenario(str(path))
+    except ScenarioError as e:
+        _fail(str(e))
     typer.echo(f"name: {scenario.name}")
     typer.echo(f"duration_s: {scenario.duration_s}")
     typer.echo(
@@ -140,14 +150,17 @@ def execute_scenario(
     )
 
     sent = {"poses": 0, "imu": 0}
-    for stream_name, actions in (("poses", pose_actions), ("imu", imu_actions)):
-        for action in actions:
-            client.send_batch(
-                run_id, action.batch, simulate_failure_once=action.simulate_failure_once
-            )
-            sent[stream_name] += len(action.batch.records)
-            if action.duplicate:
-                client.send_batch(run_id, action.batch)
+    try:
+        for stream_name, actions in (("poses", pose_actions), ("imu", imu_actions)):
+            for action in actions:
+                client.send_batch(
+                    run_id, action.batch, simulate_failure_once=action.simulate_failure_once
+                )
+                sent[stream_name] += len(action.batch.records)
+                if action.duplicate:
+                    client.send_batch(run_id, action.batch)
+    except DeliveryError as e:
+        raise DeliveryError(f"{e}. Run {run_id} was left un-ended on the target.") from e
 
     client.end_run(run_id)
 
@@ -160,9 +173,18 @@ def run(
     target: str = typer.Option(..., "--target", help="Base URL of the ingest backend"),
     api_key: str | None = typer.Option(None, "--api-key", help="Optional API key for the target"),
 ) -> None:
-    scenario = load_scenario(scenario_path)
+    try:
+        scenario = load_scenario(scenario_path)
+    except ScenarioError as e:
+        _fail(str(e))
+
     client = _build_client(target, api_key)
-    summary = execute_scenario(scenario, client)
+    try:
+        summary = execute_scenario(scenario, client)
+    except DeliveryError as e:
+        _fail(str(e))
+    except httpx.HTTPError as e:
+        _fail(f"could not reach target '{target}': {e}")
     typer.echo(
         f"Run {summary['run_id']} complete: "
         f"{summary['poses_sent']} pose records, {summary['imu_sent']} imu records sent."

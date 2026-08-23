@@ -67,8 +67,11 @@ def _build_trajectory(traj_cfg: dict, duration_s: float) -> Trajectory:
 
 
 def load_scenario(path: str) -> Scenario:
-    with open(path) as f:
-        raw_text = f.read()
+    try:
+        with open(path) as f:
+            raw_text = f.read()
+    except OSError as e:
+        raise ScenarioError(f"Could not read scenario file '{path}': {e.strerror}") from e
 
     try:
         raw = yaml.safe_load(raw_text)
