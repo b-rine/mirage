@@ -385,3 +385,36 @@ Phase B, not as an unmet promise.
 - **Scenario library** — the stretch goal's three scenarios exist, load, and
   are tested; `near-collision` was deliberately renamed `sharp-maneuver` with a
   documented rationale.
+
+---
+
+## Part 4 — Resolution
+
+| Finding | Outcome | Commit |
+|---|---|---|
+| R1 orchestration service | **Not built** — re-scope recorded in `MIRAGE_OVERVIEW.md` ("Relationship to the portfolio spec") and `README.md` | `bd4eb67` |
+| A1 tracebacks on bad input | Fixed — clean one-line errors, exit 1; delivery failure names the un-ended run (closes A10) | `eaf97c3` |
+| A2 no value validation | Fixed — `load_scenario` rejects non-positive/non-finite/empty values | `daf95da` |
+| A3 no `noise_spike` fault | Fixed — additive-magnitude data fault | `74360e9` |
+| A4 no late delivery | Fixed — `late_delivery` defers a batch to the end of its stream; doc corrected to the ordinal semantics | `736820e`, `bd4eb67` |
+| A5 incomplete summary | Fixed — triggered (not configured) fault counts, plus an explicit no-unrecovered-errors line | `aa789bd` |
+| A6 thin `config_json` | Fixed — full trajectory/sensor/noise/fault/seed record | `7967041` |
+| A7 stale numpy claim | Fixed — doc now says stdlib `math` | `bd4eb67` |
+| A8 unseeded runs | Fixed — `seed:` in the scenario, `--seed` on the CLI, recorded in `config_json` | `572913e` |
+| A9 false network-drop description | Fixed — overview now describes the real per-batch retry behaviour | `bd4eb67` |
+| A10 orphaned un-ended runs | Fixed as part of A1 | `eaf97c3` |
+| A11 lifecycle calls don't retry | No change — deliberate, documented; its user-visible symptom was A1's | — |
+| A12 `scenarios/` not packaged | No change — deliberate, documented | — |
+
+Live integration tests run against a real Balise instance throughout: 129
+passed with `MIRAGE_TEST_BALISE_URL` set, 126 passed / 3 skipped without it.
+
+### Not verified
+
+- Behaviour against any target other than Balise. The client is contract-only
+  by construction, but no second implementation of the contract exists to
+  prove it.
+- `long-duration-stress` end-to-end against live Balise (10 minutes of
+  simulated time at 200 Hz IMU); the shorter scenarios and the full unit suite
+  were run live instead.
+- Phase B / Isaac Sim — untouched, GPU-blocked, out of scope.
