@@ -4,7 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 DATA_FAULT_TYPES = {"sensor_dropout", "noise_spike"}
-DELIVERY_FAULT_TYPES = {"network_drop", "duplicate_batch", "out_of_order"}
+DELIVERY_FAULT_TYPES = {"network_drop", "duplicate_batch", "out_of_order", "late_delivery"}
 ALL_FAULT_TYPES = DATA_FAULT_TYPES | DELIVERY_FAULT_TYPES
 
 # types whose effect spans a time window and so need a positive duration_s;

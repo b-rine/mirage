@@ -12,6 +12,7 @@ class DeliveryAction:
     batch: Batch
     simulate_failure_once: bool = False
     duplicate: bool = False
+    late: bool = False
 
 
 class FaultSchedule:
@@ -40,6 +41,12 @@ class FaultSchedule:
             for f in self.faults
         )
 
+    def late_delivery_at(self, batch: Batch) -> bool:
+        return any(
+            f.type == "late_delivery" and batch.t_min <= f.t <= batch.t_max
+            for f in self.faults
+        )
+
 
 def plan_delivery(batches: list[Batch], schedule: FaultSchedule) -> list[DeliveryAction]:
     actions = [
@@ -47,6 +54,7 @@ def plan_delivery(batches: list[Batch], schedule: FaultSchedule) -> list[Deliver
             batch=b,
             simulate_failure_once=schedule.network_drop_active(b),
             duplicate=schedule.duplicate_at(b),
+            late=schedule.late_delivery_at(b),
         )
         for b in batches
     ]
@@ -63,4 +71,7 @@ def plan_delivery(batches: list[Batch], schedule: FaultSchedule) -> list[Deliver
             continue
         actions[i], actions[i + 1] = actions[i + 1], actions[i]
         swapped.update({i, i + 1})
-    return actions
+    # deferral is ordinal, not wall-clock: the engine sends as fast as the
+    # network allows, so "late" means "arrives after every batch generated
+    # after it"
+    return [a for a in actions if not a.late] + [a for a in actions if a.late]
