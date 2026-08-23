@@ -1,11 +1,12 @@
 # mirage/scenario.py
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 
 import yaml
 
-from mirage.faults import FaultEvent
+from mirage.faults import WINDOWED_FAULT_TYPES, FaultEvent
 from mirage.trajectories import (
     FigureEightTrajectory,
     LoopTrajectory,
@@ -17,6 +18,32 @@ from mirage.trajectories import (
 
 class ScenarioError(ValueError):
     pass
+
+
+def _number(value, field_name: str) -> float:
+    try:
+        number = float(value)
+    except (TypeError, ValueError) as e:
+        raise ScenarioError(f"'{field_name}' must be a number, got {value!r}") from e
+    if not math.isfinite(number):
+        # Balise types record `t` as allow_inf_nan=False, so a NaN that reaches
+        # the wire is a 422 from the server rather than a local error
+        raise ScenarioError(f"'{field_name}' must be finite, got {value!r}")
+    return number
+
+
+def _positive(value, field_name: str) -> float:
+    number = _number(value, field_name)
+    if number <= 0:
+        raise ScenarioError(f"'{field_name}' must be greater than 0, got {number}")
+    return number
+
+
+def _non_negative(value, field_name: str) -> float:
+    number = _number(value, field_name)
+    if number < 0:
+        raise ScenarioError(f"'{field_name}' must be 0 or greater, got {number}")
+    return number
 
 
 @dataclass(frozen=True)
@@ -54,16 +81,33 @@ def _build_trajectory(traj_cfg: dict, duration_s: float) -> Trajectory:
     if traj_type == "figure_eight":
         return FigureEightTrajectory(scale_m=params["scale_m"], speed_mps=params["speed_mps"])
     if traj_type == "random_walk":
+        bounds = params["bounds_m"]
+        if len(bounds) != 2:
+            raise ScenarioError(f"'bounds_m' must be a pair [x, y], got {bounds!r}")
         return RandomWalkTrajectory(
             duration_s=duration_s,
-            bounds_m=tuple(params["bounds_m"]),
+            bounds_m=(_positive(bounds[0], "bounds_m[0]"), _positive(bounds[1], "bounds_m[1]")),
             seed=params["seed"],
-            waypoint_interval_s=params.get("waypoint_interval_s", 2.0),
+            waypoint_interval_s=_positive(
+                params.get("waypoint_interval_s", 2.0), "waypoint_interval_s"
+            ),
         )
     raise ScenarioError(
         f"Unknown trajectory type '{traj_type}'; "
         "expected one of: loop, straight_line, figure_eight, random_walk"
     )
+
+
+def _build_fault(raw: dict) -> FaultEvent:
+    fault_type = raw["type"]
+    t = _non_negative(raw["t"], "faults[].t")
+    duration_s = _non_negative(raw.get("duration_s", 0.0), "faults[].duration_s")
+    if fault_type in WINDOWED_FAULT_TYPES and duration_s <= 0:
+        raise ScenarioError(
+            f"fault '{fault_type}' spans a window, so its 'duration_s' must be "
+            f"greater than 0, got {duration_s}"
+        )
+    return FaultEvent(t=t, type=fault_type, duration_s=duration_s)
 
 
 def load_scenario(path: str) -> Scenario:
@@ -76,29 +120,26 @@ def load_scenario(path: str) -> Scenario:
     try:
         raw = yaml.safe_load(raw_text)
         name = raw["name"]
-        duration_s = float(raw["duration_s"])
+        if not isinstance(name, str) or not name.strip():
+            raise ScenarioError(f"'name' must be a non-empty string, got {name!r}")
+        duration_s = _positive(raw["duration_s"], "duration_s")
         sensors_raw = raw["sensors"]
         trajectory_raw = raw["trajectory"]
         trajectory = _build_trajectory(trajectory_raw, duration_s)
         noise_raw = sensors_raw.get("noise", {})
         noise = NoiseConfig(
-            pose_std_m=noise_raw.get("pose_std_m", 0.0),
-            imu_accel_std=noise_raw.get("imu_accel_std", 0.0),
-            imu_gyro_std=noise_raw.get("imu_gyro_std", 0.0),
+            pose_std_m=_non_negative(noise_raw.get("pose_std_m", 0.0), "pose_std_m"),
+            imu_accel_std=_non_negative(noise_raw.get("imu_accel_std", 0.0), "imu_accel_std"),
+            imu_gyro_std=_non_negative(noise_raw.get("imu_gyro_std", 0.0), "imu_gyro_std"),
         )
         sensors = SensorConfig(
-            pose_hz=float(sensors_raw["pose_hz"]),
-            imu_hz=float(sensors_raw["imu_hz"]),
+            pose_hz=_positive(sensors_raw["pose_hz"], "pose_hz"),
+            imu_hz=_positive(sensors_raw["imu_hz"], "imu_hz"),
             noise=noise,
         )
-        faults = [
-            FaultEvent(
-                t=float(f["t"]),
-                type=f["type"],
-                duration_s=float(f.get("duration_s", 0.0)),
-            )
-            for f in raw.get("faults", [])
-        ]
+        faults = [_build_fault(f) for f in raw.get("faults", [])]
+    except ScenarioError:
+        raise
     except (KeyError, TypeError, AttributeError, ValueError, yaml.YAMLError) as e:
         # any malformed-input shape (missing field, empty doc, wrong type, bad YAML) -> ScenarioError
         raise ScenarioError(f"Invalid or malformed scenario file: {e}") from e

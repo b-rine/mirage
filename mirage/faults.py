@@ -7,6 +7,10 @@ DATA_FAULT_TYPES = {"sensor_dropout"}
 DELIVERY_FAULT_TYPES = {"network_drop", "duplicate_batch", "out_of_order"}
 ALL_FAULT_TYPES = DATA_FAULT_TYPES | DELIVERY_FAULT_TYPES
 
+# types whose effect spans a time window and so need a positive duration_s;
+# the rest fire at a single instant t
+WINDOWED_FAULT_TYPES = {"network_drop", "sensor_dropout"}
+
 
 @dataclass(frozen=True)
 class FaultEvent:
