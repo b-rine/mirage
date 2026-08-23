@@ -15,7 +15,7 @@ Phase A is done, including the scenario-library stretch goal (`network-flaky-loo
 - Phase B (Isaac Sim) is intentionally not started — GPU-dependent, sequenced later.
 
 Closed since the last update (see [`docs/GAP_AUDIT.md`](./docs/GAP_AUDIT.md)):
-- The env-gated live integration tests have now been run end-to-end against a real Balise instance (69 passed, including both live tests; they skip cleanly without `MIRAGE_TEST_BALISE_URL`). No drift found between Mirage's client and Balise's actual contract.
+- The env-gated live integration tests have now been run end-to-end against a real Balise instance (129 passed, including all three live tests; they skip cleanly without `MIRAGE_TEST_BALISE_URL`). No drift found between Mirage's client and Balise's actual contract.
 - All four documented fault families are now implemented — `noise_spike` and `late_delivery` closed the two half-missing ones.
 - Scenarios are reproducible (`seed:` / `--seed`), and `config_json` now records the full scenario rather than just its name.
 - Bad scenario input reports a clean error instead of a traceback, and out-of-range values are rejected at load.

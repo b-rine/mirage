@@ -1,0 +1,17 @@
+# tests/fixtures/late_delivery_scenario.yaml
+name: integration-late-delivery
+seed: 11
+duration_s: 5.0
+trajectory:
+  type: straight_line
+  speed_mps: 1.0
+sensors:
+  pose_hz: 20
+  imu_hz: 20
+faults:
+  - t: 1.0
+    type: late_delivery
+  - t: 3.0
+    type: noise_spike
+    duration_s: 1.0
+    magnitude: 0.5
