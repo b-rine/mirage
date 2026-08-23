@@ -5,6 +5,7 @@ import math
 import random
 from dataclasses import dataclass
 
+from mirage.faults import FaultEvent, extra_noise_std
 from mirage.trajectories import Trajectory
 
 
@@ -44,16 +45,19 @@ def generate_pose_samples(
     pose_hz: float,
     pose_std_m: float,
     rng: random.Random,
+    faults: list[FaultEvent] | None = None,
 ) -> list[PoseSample]:
+    faults = faults or []
     samples = []
     for t in _time_steps(duration_s, pose_hz):
         pose = trajectory.pose_at(t)
+        std = pose_std_m + extra_noise_std(faults, t)
         samples.append(
             PoseSample(
                 t=t,
-                x=pose.x + rng.gauss(0.0, pose_std_m),
-                y=pose.y + rng.gauss(0.0, pose_std_m),
-                z=pose.z + rng.gauss(0.0, pose_std_m),
+                x=pose.x + rng.gauss(0.0, std),
+                y=pose.y + rng.gauss(0.0, std),
+                z=pose.z + rng.gauss(0.0, std),
                 qw=pose.qw,
                 qx=pose.qx,
                 qy=pose.qy,
@@ -79,7 +83,9 @@ def generate_imu_samples(
     accel_std: float,
     gyro_std: float,
     rng: random.Random,
+    faults: list[FaultEvent] | None = None,
 ) -> list[ImuSample]:
+    faults = faults or []
     eps = 1e-3
     samples = []
     for t in _time_steps(duration_s, imu_hz):
@@ -103,15 +109,17 @@ def generate_imu_samples(
 
             gz = _wrapped_angle_diff(_yaw(p_next), _yaw(p_prev)) / (2 * eps)
 
+        extra = extra_noise_std(faults, t)
+        a_std, g_std = accel_std + extra, gyro_std + extra
         samples.append(
             ImuSample(
                 t=t,
-                ax=ax + rng.gauss(0.0, accel_std),
-                ay=ay + rng.gauss(0.0, accel_std),
-                az=az + rng.gauss(0.0, accel_std),
-                gx=0.0 + rng.gauss(0.0, gyro_std),
-                gy=0.0 + rng.gauss(0.0, gyro_std),
-                gz=gz + rng.gauss(0.0, gyro_std),
+                ax=ax + rng.gauss(0.0, a_std),
+                ay=ay + rng.gauss(0.0, a_std),
+                az=az + rng.gauss(0.0, a_std),
+                gx=0.0 + rng.gauss(0.0, g_std),
+                gy=0.0 + rng.gauss(0.0, g_std),
+                gz=gz + rng.gauss(0.0, g_std),
             )
         )
     return samples

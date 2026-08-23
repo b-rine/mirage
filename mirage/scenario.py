@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 
 import yaml
 
-from mirage.faults import WINDOWED_FAULT_TYPES, FaultEvent
+from mirage.faults import MAGNITUDE_FAULT_TYPES, WINDOWED_FAULT_TYPES, FaultEvent
 from mirage.trajectories import (
     FigureEightTrajectory,
     LoopTrajectory,
@@ -108,7 +108,12 @@ def _build_fault(raw: dict) -> FaultEvent:
             f"fault '{fault_type}' spans a window, so its 'duration_s' must be "
             f"greater than 0, got {duration_s}"
         )
-    return FaultEvent(t=t, type=fault_type, duration_s=duration_s)
+    magnitude = _non_negative(raw.get("magnitude", 0.0), "faults[].magnitude")
+    if fault_type in MAGNITUDE_FAULT_TYPES and magnitude <= 0:
+        raise ScenarioError(
+            f"fault '{fault_type}' needs a 'magnitude' greater than 0, got {magnitude}"
+        )
+    return FaultEvent(t=t, type=fault_type, duration_s=duration_s, magnitude=magnitude)
 
 
 def load_scenario(path: str) -> Scenario:

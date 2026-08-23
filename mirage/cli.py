@@ -127,7 +127,12 @@ def execute_scenario(
     noise = scenario.sensors.noise
 
     pose_samples = generate_pose_samples(
-        scenario.trajectory, scenario.duration_s, scenario.sensors.pose_hz, noise.pose_std_m, rng
+        scenario.trajectory,
+        scenario.duration_s,
+        scenario.sensors.pose_hz,
+        noise.pose_std_m,
+        rng,
+        scenario.faults,
     )
     imu_samples = generate_imu_samples(
         scenario.trajectory,
@@ -136,6 +141,7 @@ def execute_scenario(
         noise.imu_accel_std,
         noise.imu_gyro_std,
         rng,
+        scenario.faults,
     )
 
     pose_samples = apply_sensor_dropout(pose_samples, scenario.faults)
