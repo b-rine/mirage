@@ -13,7 +13,7 @@ from mirage.client import DeliveryError, IngestClient
 from mirage.delivery import FaultSchedule, plan_delivery
 from mirage.faults import apply_sensor_dropout
 from mirage.noise import generate_imu_samples, generate_pose_samples
-from mirage.scenario import Scenario, ScenarioError, load_scenario
+from mirage.scenario import Scenario, ScenarioError, load_scenario, scenario_config_json
 
 app = typer.Typer()
 
@@ -155,7 +155,9 @@ def execute_scenario(
     imu_actions = plan_delivery(imu_batches, schedule)
 
     run_id = client.create_run(
-        platform=platform, source_type="sim", config_json={"scenario": scenario.name}
+        platform=platform,
+        source_type="sim",
+        config_json=scenario_config_json(scenario, effective_seed),
     )
 
     sent = {"poses": 0, "imu": 0}

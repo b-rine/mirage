@@ -161,3 +161,31 @@ def load_scenario(path: str) -> Scenario:
         faults=faults,
         seed=seed,
     )
+
+
+def scenario_config_json(scenario: Scenario, seed: int | None = None) -> dict:
+    """The scenario, flattened for a target's `config_json` — enough to
+    reproduce the run from the stored record alone."""
+    noise = scenario.sensors.noise
+    return {
+        "scenario": scenario.name,
+        "seed": seed if seed is not None else scenario.seed,
+        "duration_s": scenario.duration_s,
+        "trajectory": {
+            "type": scenario.trajectory.TYPE_NAME,
+            **{k: v for k, v in vars(scenario.trajectory).items() if not k.startswith("_")},
+        },
+        "sensors": {
+            "pose_hz": scenario.sensors.pose_hz,
+            "imu_hz": scenario.sensors.imu_hz,
+            "noise": {
+                "pose_std_m": noise.pose_std_m,
+                "imu_accel_std": noise.imu_accel_std,
+                "imu_gyro_std": noise.imu_gyro_std,
+            },
+        },
+        "faults": [
+            {"t": f.t, "type": f.type, "duration_s": f.duration_s, "magnitude": f.magnitude}
+            for f in scenario.faults
+        ],
+    }
