@@ -1,11 +1,12 @@
 # mirage/scenario.py
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 
 import yaml
 
-from mirage.faults import FaultEvent
+from mirage.faults import MAGNITUDE_FAULT_TYPES, WINDOWED_FAULT_TYPES, FaultEvent
 from mirage.trajectories import (
     FigureEightTrajectory,
     LoopTrajectory,
@@ -17,6 +18,32 @@ from mirage.trajectories import (
 
 class ScenarioError(ValueError):
     pass
+
+
+def _number(value, field_name: str) -> float:
+    try:
+        number = float(value)
+    except (TypeError, ValueError) as e:
+        raise ScenarioError(f"'{field_name}' must be a number, got {value!r}") from e
+    if not math.isfinite(number):
+        # Balise types record `t` as allow_inf_nan=False, so a NaN that reaches
+        # the wire is a 422 from the server rather than a local error
+        raise ScenarioError(f"'{field_name}' must be finite, got {value!r}")
+    return number
+
+
+def _positive(value, field_name: str) -> float:
+    number = _number(value, field_name)
+    if number <= 0:
+        raise ScenarioError(f"'{field_name}' must be greater than 0, got {number}")
+    return number
+
+
+def _non_negative(value, field_name: str) -> float:
+    number = _number(value, field_name)
+    if number < 0:
+        raise ScenarioError(f"'{field_name}' must be 0 or greater, got {number}")
+    return number
 
 
 @dataclass(frozen=True)
@@ -40,6 +67,7 @@ class Scenario:
     trajectory: Trajectory
     sensors: SensorConfig
     faults: list[FaultEvent]
+    seed: int | None = None
 
 
 def _build_trajectory(traj_cfg: dict, duration_s: float) -> Trajectory:
@@ -54,11 +82,16 @@ def _build_trajectory(traj_cfg: dict, duration_s: float) -> Trajectory:
     if traj_type == "figure_eight":
         return FigureEightTrajectory(scale_m=params["scale_m"], speed_mps=params["speed_mps"])
     if traj_type == "random_walk":
+        bounds = params["bounds_m"]
+        if len(bounds) != 2:
+            raise ScenarioError(f"'bounds_m' must be a pair [x, y], got {bounds!r}")
         return RandomWalkTrajectory(
             duration_s=duration_s,
-            bounds_m=tuple(params["bounds_m"]),
+            bounds_m=(_positive(bounds[0], "bounds_m[0]"), _positive(bounds[1], "bounds_m[1]")),
             seed=params["seed"],
-            waypoint_interval_s=params.get("waypoint_interval_s", 2.0),
+            waypoint_interval_s=_positive(
+                params.get("waypoint_interval_s", 2.0), "waypoint_interval_s"
+            ),
         )
     raise ScenarioError(
         f"Unknown trajectory type '{traj_type}'; "
@@ -66,36 +99,56 @@ def _build_trajectory(traj_cfg: dict, duration_s: float) -> Trajectory:
     )
 
 
+def _build_fault(raw: dict) -> FaultEvent:
+    fault_type = raw["type"]
+    t = _non_negative(raw["t"], "faults[].t")
+    duration_s = _non_negative(raw.get("duration_s", 0.0), "faults[].duration_s")
+    if fault_type in WINDOWED_FAULT_TYPES and duration_s <= 0:
+        raise ScenarioError(
+            f"fault '{fault_type}' spans a window, so its 'duration_s' must be "
+            f"greater than 0, got {duration_s}"
+        )
+    magnitude = _non_negative(raw.get("magnitude", 0.0), "faults[].magnitude")
+    if fault_type in MAGNITUDE_FAULT_TYPES and magnitude <= 0:
+        raise ScenarioError(
+            f"fault '{fault_type}' needs a 'magnitude' greater than 0, got {magnitude}"
+        )
+    return FaultEvent(t=t, type=fault_type, duration_s=duration_s, magnitude=magnitude)
+
+
 def load_scenario(path: str) -> Scenario:
-    with open(path) as f:
-        raw_text = f.read()
+    try:
+        with open(path) as f:
+            raw_text = f.read()
+    except OSError as e:
+        raise ScenarioError(f"Could not read scenario file '{path}': {e.strerror}") from e
 
     try:
         raw = yaml.safe_load(raw_text)
         name = raw["name"]
-        duration_s = float(raw["duration_s"])
+        if not isinstance(name, str) or not name.strip():
+            raise ScenarioError(f"'name' must be a non-empty string, got {name!r}")
+        duration_s = _positive(raw["duration_s"], "duration_s")
         sensors_raw = raw["sensors"]
         trajectory_raw = raw["trajectory"]
         trajectory = _build_trajectory(trajectory_raw, duration_s)
         noise_raw = sensors_raw.get("noise", {})
         noise = NoiseConfig(
-            pose_std_m=noise_raw.get("pose_std_m", 0.0),
-            imu_accel_std=noise_raw.get("imu_accel_std", 0.0),
-            imu_gyro_std=noise_raw.get("imu_gyro_std", 0.0),
+            pose_std_m=_non_negative(noise_raw.get("pose_std_m", 0.0), "pose_std_m"),
+            imu_accel_std=_non_negative(noise_raw.get("imu_accel_std", 0.0), "imu_accel_std"),
+            imu_gyro_std=_non_negative(noise_raw.get("imu_gyro_std", 0.0), "imu_gyro_std"),
         )
         sensors = SensorConfig(
-            pose_hz=float(sensors_raw["pose_hz"]),
-            imu_hz=float(sensors_raw["imu_hz"]),
+            pose_hz=_positive(sensors_raw["pose_hz"], "pose_hz"),
+            imu_hz=_positive(sensors_raw["imu_hz"], "imu_hz"),
             noise=noise,
         )
-        faults = [
-            FaultEvent(
-                t=float(f["t"]),
-                type=f["type"],
-                duration_s=float(f.get("duration_s", 0.0)),
-            )
-            for f in raw.get("faults", [])
-        ]
+        faults = [_build_fault(f) for f in raw.get("faults", [])]
+        seed = raw.get("seed")
+        if seed is not None and not isinstance(seed, int):
+            raise ScenarioError(f"'seed' must be an integer, got {seed!r}")
+    except ScenarioError:
+        raise
     except (KeyError, TypeError, AttributeError, ValueError, yaml.YAMLError) as e:
         # any malformed-input shape (missing field, empty doc, wrong type, bad YAML) -> ScenarioError
         raise ScenarioError(f"Invalid or malformed scenario file: {e}") from e
@@ -106,4 +159,33 @@ def load_scenario(path: str) -> Scenario:
         trajectory=trajectory,
         sensors=sensors,
         faults=faults,
+        seed=seed,
     )
+
+
+def scenario_config_json(scenario: Scenario, seed: int | None = None) -> dict:
+    """The scenario, flattened for a target's `config_json` — enough to
+    reproduce the run from the stored record alone."""
+    noise = scenario.sensors.noise
+    return {
+        "scenario": scenario.name,
+        "seed": seed if seed is not None else scenario.seed,
+        "duration_s": scenario.duration_s,
+        "trajectory": {
+            "type": scenario.trajectory.TYPE_NAME,
+            **{k: v for k, v in vars(scenario.trajectory).items() if not k.startswith("_")},
+        },
+        "sensors": {
+            "pose_hz": scenario.sensors.pose_hz,
+            "imu_hz": scenario.sensors.imu_hz,
+            "noise": {
+                "pose_std_m": noise.pose_std_m,
+                "imu_accel_std": noise.imu_accel_std,
+                "imu_gyro_std": noise.imu_gyro_std,
+            },
+        },
+        "faults": [
+            {"t": f.t, "type": f.type, "duration_s": f.duration_s, "magnitude": f.magnitude}
+            for f in scenario.faults
+        ],
+    }

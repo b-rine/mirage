@@ -29,6 +29,7 @@ class Trajectory:
     """
 
     _HEADING_EPS = 1e-4
+    TYPE_NAME = "unknown"
 
     def _position_at(self, t: float) -> tuple[float, float, float]:
         raise NotImplementedError
@@ -45,6 +46,8 @@ class Trajectory:
 
 
 class LoopTrajectory(Trajectory):
+    TYPE_NAME = "loop"
+
     def __init__(self, radius_m: float, speed_mps: float):
         if radius_m <= 0:
             raise ValueError("radius_m must be positive")
@@ -64,6 +67,8 @@ class LoopTrajectory(Trajectory):
 
 
 class StraightLineTrajectory(Trajectory):
+    TYPE_NAME = "straight_line"
+
     def __init__(self, speed_mps: float, heading_rad: float = 0.0):
         if speed_mps <= 0:
             raise ValueError("speed_mps must be positive")
@@ -76,6 +81,8 @@ class StraightLineTrajectory(Trajectory):
 
 
 class FigureEightTrajectory(Trajectory):
+    TYPE_NAME = "figure_eight"
+
     def __init__(self, scale_m: float, speed_mps: float):
         if scale_m <= 0:
             raise ValueError("scale_m must be positive")
@@ -93,6 +100,8 @@ class FigureEightTrajectory(Trajectory):
 
 
 class RandomWalkTrajectory(Trajectory):
+    TYPE_NAME = "random_walk"
+
     def __init__(
         self,
         duration_s: float,

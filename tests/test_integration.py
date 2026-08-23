@@ -56,3 +56,23 @@ def test_duplicate_batch_scenario_produces_no_extra_rows():
     # The duplicate resend must be a no-op: row count matches the unique
     # record count, not double.
     assert len(rows) == expected_count
+
+
+def test_late_delivery_scenario_delivers_complete_data():
+    scenario = load_scenario(_fixture_path("late_delivery_scenario.yaml"))
+    client = IngestClient(base_url=BALISE_URL, api_key=BALISE_API_KEY)
+
+    summary = execute_scenario(scenario, client)
+
+    expected_count = int(scenario.duration_s * scenario.sensors.pose_hz) + 1
+    assert summary["faults_triggered"] == {"late_delivery": 1, "noise_spike": 1}
+
+    resp = httpx.get(
+        f"{BALISE_URL}/runs/{summary['run_id']}/poses", headers={"X-API-Key": BALISE_API_KEY}
+    )
+    resp.raise_for_status()
+    rows = resp.json()
+    # a batch arriving after every later batch must still land exactly once
+    assert len(rows) == expected_count
+    ts = sorted(r["t"] for r in rows)
+    assert ts == sorted(set(ts))

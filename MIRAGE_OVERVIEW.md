@@ -2,18 +2,27 @@
 
 ## What This Is
 
-Mirage generates synthetic pose/IMU (and, later, camera) data from config-driven scenarios and streams it into any backend that implements a documented idempotent-batch-ingest HTTP contract — Balise today, potentially other telemetry backends later. A scenario is a YAML file describing a trajectory, sensor rates, noise characteristics, and a timeline of injected faults (network drops, duplicate resends, out-of-order delivery, sensor dropout). Running a scenario produces one run's worth of data and pushes it through the target's ingest API exactly the way a real Jetson would.
+Mirage generates synthetic pose/IMU (and, later, camera) data from config-driven scenarios and streams it into any backend that implements a documented idempotent-batch-ingest HTTP contract — Balise today, potentially other telemetry backends later. A scenario is a YAML file describing a trajectory, sensor rates, noise characteristics, and a timeline of injected faults (network drops, duplicate resends, out-of-order and late delivery, sensor dropout, noise spikes). Running a scenario produces one run's worth of data and pushes it through the target's ingest API exactly the way a real Jetson would.
 
 Two phases, split because they have genuinely different scope and dependencies:
 
 - **Phase A** — trajectory + noise + fault-injection engine. No GPU, no rendering. Build this now.
 - **Phase B** — Isaac Sim integration for photorealistic rendering and per-frame ground truth, enabling real VIO accuracy validation. GPU-dependent, built later on top of Phase A's concepts.
 
-## Status (as of 2026-08-15)
+## Status (as of 2026-08-23)
 
 Phase A is done, including the scenario-library stretch goal (`network-flaky-loop`, `long-duration-stress`, `sharp-maneuver` in `scenarios/`). Open items:
-- Live integration tests against a real Balise instance exist (`MIRAGE_TEST_BALISE_URL=... pytest`) but are opt-in/env-gated — confirm they've actually been run end-to-end recently, not just the unit suite.
 - Phase B (Isaac Sim) is intentionally not started — GPU-dependent, sequenced later.
+
+Closed since the last update (see [`docs/GAP_AUDIT.md`](./docs/GAP_AUDIT.md)):
+- The env-gated live integration tests have now been run end-to-end against a real Balise instance (129 passed, including all three live tests; they skip cleanly without `MIRAGE_TEST_BALISE_URL`). No drift found between Mirage's client and Balise's actual contract.
+- All four documented fault families are now implemented — `noise_spike` and `late_delivery` closed the two half-missing ones.
+- Scenarios are reproducible (`seed:` / `--seed`), and `config_json` now records the full scenario rather than just its name.
+- Bad scenario input reports a clean error instead of a traceback, and out-of-range values are rejected at load.
+
+## Relationship to the portfolio spec
+
+`autonomy-infra-projects.md` § 2 describes Mirage as a *simulation orchestration service* — a scenario registry, a `jobs` table, a Postgres-backed queue, a worker with a wall-clock watchdog, and a results API. **That design is superseded by this document.** Mirage is a generator and CLI: one run per invocation, loop the CLI for volume, no service, no database, no queue. The trade is deliberate — it keeps Mirage narrow and composable (see "Prior Art & Design Lessons" on `evo`) rather than turning it into a platform, and it leaves multi-agent orchestration to Escadrille where that decision belongs. Reviving the service would be a new phase and a new product decision, not a gap to be filled.
 
 ## Why This Matters
 
@@ -24,7 +33,7 @@ This space has real prior art — TartanAir, NVIDIA Isaac Sim/Replicator, `evo`,
 ## Core Components
 
 ### 1. Scenario Config
-A YAML file is the unit of work: trajectory type and parameters, sensor rates, noise standard deviations, and a timeline of fault-injection events. Scenarios are reusable, diffable, and nameable — the intent is to build up a small library of known-tricky cases (`network-flaky-loop`, `long-duration-stress`) the way a regression-test suite would, not to hand-tune one-off runs.
+A YAML file is the unit of work: trajectory type and parameters, sensor rates, noise standard deviations, an optional `seed` (without which sensor noise is drawn from system entropy and the run does not reproduce), and a timeline of fault-injection events. Values are validated at load — a non-positive rate or duration, a non-finite number, or a windowed fault with no duration is rejected with a clean error rather than crashing mid-run or silently producing an empty run. Scenarios are reusable, diffable, and nameable — the intent is to build up a small library of known-tricky cases (`network-flaky-loop`, `long-duration-stress`) the way a regression-test suite would, not to hand-tune one-off runs.
 
 ### 2. Trajectory Generator
 A small library of named parametric primitives — `loop`, `straight_line`, `figure_eight`, `random_walk` (bounded) — each taking a few parameters (radius, speed, bounds, seed) and producing a closed-form `pose(t)`. Closed-form math makes ground truth exact and the primitives easy to unit-test, without needing a full path planner.
@@ -34,19 +43,19 @@ IMU is derived by differentiating the trajectory (position → velocity → acce
 
 ### 4. Fault Injector
 Schedules faults at specific times in the scenario timeline and applies them during delivery:
-- **Network drops** — the client loses connectivity for a window, then must recover and deliver the backlog.
+- **Network drops** — every batch whose time range overlaps the fault window fails its first send attempt and then recovers on retry. This is N independent single-retries, one per affected batch, not a literal socket-level connectivity cut with a single buffer-and-flush; the observable outcome (all data for the window eventually lands, with unchanged `batch_id`s) is the same.
 - **Duplicate batch resends** — a batch already sent gets resent with the same `batch_id`, exercising the idempotency guarantee directly.
-- **Out-of-order / late delivery** — batches arrive with `seq`/`t` out of chronological order or delayed well past generation time.
-- **Sensor noise/dropout spikes** — a burst of unusually noisy or missing samples mid-run, independent of any network fault.
+- **Out-of-order / late delivery** — `out_of_order` swaps a batch with its neighbour, so batches arrive with `t` out of chronological order. `late_delivery` defers a batch to the end of its stream's send sequence, so it arrives after every batch generated later than it. Both are ordinal rather than wall-clock: the engine sends as fast as the network allows, so there is no clock to be late against.
+- **Sensor noise/dropout spikes** — `sensor_dropout` thins samples inside its window; `noise_spike` adds its `magnitude` to the scenario's noise standard deviation for the window's duration. The spike is *added* to the base noise rather than multiplying it, so it still bites in a scenario configured with zero base noise. Both are independent of any network fault.
 
 ### 5. Generic Ingest Client
 Mirage owns its own client implementing retry-on-failure buffering and resend-with-unchanged-`batch_id` — this is *not* an import of Balise's code. It targets a configurable base URL with an optional API-key header (Balise now requires this on every route except `/health`, so this isn't optional in practice against Balise itself — it's kept as an optional client parameter because a future target might not require one), and it implements nothing more than the documented contract below. Any backend satisfying that contract is a valid Mirage target, Balise or otherwise.
 
 ### 6. CLI
 ```
-mirage run scenario.yaml --target http://balise-host:8000 [--api-key ...]
+mirage run scenario.yaml --target http://balise-host:8000 [--api-key ...] [--seed N]
 ```
-One command: creates the run (`POST /runs`, `source_type=sim`, `config_json` capturing the scenario name/params), streams pose+IMU batches through the client (faults applied as scheduled), marks `ended_at` (`PATCH /runs/{id}`), and prints a summary (records sent per stream, faults triggered, any unrecovered errors).
+One command: creates the run (`POST /runs`, `source_type=sim`, `config_json` capturing the whole scenario — trajectory type and params, sensor rates, noise config, fault timeline, and effective seed, so a stored run is reproducible from the record alone), streams pose+IMU batches through the client (faults applied as scheduled), marks `ended_at` (`PATCH /runs/{id}`), and prints a summary (records sent per stream, which faults actually triggered, and whether anything went unrecovered). Bad input — an unreadable or malformed scenario, an out-of-range value, an unreachable target, a delivery that exhausts its retries — exits non-zero with a one-line message, never a traceback. A run whose delivery fails permanently is left un-ended on the target *by design* (marking it cleanly ended would misrepresent it, and a failure status would extend the ingest contract), so the error message names its `run_id`.
 
 ## The Generic Ingest Contract
 
@@ -93,7 +102,7 @@ Target stores + serves it like any real run
 - **CLI**: Typer or Click
 - **HTTP client**: httpx
 - **Config**: PyYAML
-- **Trajectory math**: numpy
+- **Trajectory math**: stdlib `math` — the primitives are closed-form scalar functions, so numpy would add a dependency without buying anything
 - **Tests**: pytest
 
 No GPU, no new infrastructure — Phase A is a pip-installable CLI tool.
@@ -121,7 +130,7 @@ Naming these explicitly so scope doesn't quietly creep, same as Balise's own ove
 2. Noise model: differentiate trajectory for IMU, add configurable Gaussian noise to pose and IMU samples.
 3. Scenario YAML schema + loader.
 4. Generic ingest client: batched send, retry-on-failure buffering, resend-with-unchanged-`batch_id`, configurable target URL, optional API-key header.
-5. Fault injector: schedule and apply network drops, duplicate resends, out-of-order/delayed delivery, noise/dropout spikes.
+5. Fault injector: schedule and apply network drops, duplicate resends, out-of-order and late delivery, noise spikes and sensor dropout.
 6. CLI: `mirage run scenario.yaml --target <url>` — full run lifecycle, summary output.
 7. Test: unit tests for trajectory/noise/fault-scheduling in isolation; integration tests against a live Balise instance confirming a duplicate-batch scenario produces zero extra rows and a network-drop scenario produces complete data after recovery.
 
