@@ -12,109 +12,94 @@ Audit of the Mirage repo (24 commits, `main` @ `f01f6fc`) against its own
 
 | | `MIRAGE_OVERVIEW.md` (repo spec) | `autonomy-infra-projects.md` § 2 (portfolio spec) |
 |---|---|---|
-| Subtitle | "Synthetic Sensor-Stream Generator" | "Simulation **Orchestration Service**" |
+| Title | "Mirage — **Synthetic Sensor-Stream Generator**" | "Mirage — **Simulation Orchestration Service**" |
 | Unit of work | one `mirage run scenario.yaml` CLI invocation | a `job` row submitted to a service |
 | Persistence | none (stateless CLI) | Postgres: `scenarios(...)`, `jobs(id, scenario_id, overrides_json, status, balise_run_id, timeout_s, started_at, finished_at)` |
 | Execution | in-process, synchronous | Postgres-backed queue + a worker that pulls queued jobs |
-| Timeouts | none | worker wall-clock watchdog (`jobs.timeout_s`), explicitly **separate** from the scenario's own `max_duration_s` |
+| Timeouts | none | worker wall-clock watchdog (`jobs.timeout_s`), separate from the scenario's `max_duration_s` |
 | API | none | `POST /scenarios`, `POST /jobs`, `GET /jobs/{id}`, `GET /jobs/{id}/results`, `GET /jobs?scenario_id=&guidance_mode=` |
-| Sweeps | none | Milestone 3: same scenario across N seeds/noise configs, aggregated |
+| Volume | "loop the CLI for volume" | Milestone 3: batch sweeps across N seeds/noise configs |
 
-### Verdict: **never built, and never deliberately re-scoped away.**
+### Verdict: **deliberately re-scoped away. Do not build it.**
 
-Evidence, in order of weight:
+The service layer is genuinely absent — no `jobs` table, no `balise_run_id`, no
+queue, no worker, no API, and no FastAPI/SQLAlchemy/Alembic dependency
+anywhere (`pyproject.toml` deps are exactly `typer`, `httpx`, `pyyaml`). But
+its absence is a decision, not an oversight. `MIRAGE_OVERVIEW.md` is the
+repo's own design document, and it re-scopes the project four separate ways:
 
-1. **No document in this repo ever mentions the service layer at all** — not to
-   build it, not to defer it, not to reject it. `grep -rn -i
-   "orchestrat\|job queue\|jobs table\|balise_run_id\|watchdog\|results api\|
-   scenario registry\|milestone 3\|batch sweep\|sweep"` over every `.md` in the
-   repo returns exactly three hits, all of them the *same* narrow point:
-   `MIRAGE_OVERVIEW.md:106`, `MIRAGE_OVERVIEW.md:115`, and
-   `docs/superpowers/plans/2026-08-13-mirage-phase-a-core-engine.md:20`.
+1. **It renames the project.** `MIRAGE_OVERVIEW.md:1` is "Mirage — Synthetic
+   Sensor-Stream Generator", against the portfolio spec's "Mirage — Simulation
+   Orchestration Service". The opening sentence redefines it to match:
+   "Mirage generates synthetic pose/IMU data from config-driven scenarios and
+   streams it into any backend...", where the portfolio spec's opener is
+   "Turns ad hoc Isaac Sim / PX4 SITL scripts into a submittable, queryable
+   service." Different thing, stated in the first line.
 
-2. **Those three hits are about a different thing.** They say
-   "Multi-agent / **concurrent-run** orchestration — one run per CLI
-   invocation; loop the CLI for volume; **true concurrency** is Escadrille's
-   problem later" and "multi-agent/concurrent-run orchestration is explicitly
-   deferred to Escadrille". That non-goal rules out *running many episodes at
-   once*; it does not rule out a queue, a `jobs` table, a worker, a watchdog,
-   or a results API. Indeed a single-worker Postgres-backed queue — which is
-   precisely what the portfolio spec asks for ("don't reach for
-   Kafka/RabbitMQ... it's not the point") — is *compatible* with "one run at a
-   time". The portfolio spec's own stretch goal is "parallel workers", i.e. it
-   also treats concurrency as the separable, optional part.
+2. **It rules out the infrastructure the service requires.**
+   `MIRAGE_OVERVIEW.md:99` — "No GPU, **no new infrastructure** — Phase A is a
+   pip-installable CLI tool." A Mirage-owned Postgres database, migrations, an
+   API server, and a long-running worker daemon are new infrastructure. (This
+   line is scoped to Phase A, so on its own it defers rather than cancels — but
+   it does not stand on its own.)
 
-3. **A deliberate re-scope would have left a trace, and there is none.**
-   `MIRAGE_OVERVIEW.md` has an explicit, itemised "Non-Goals for v1 (Phase A)"
-   section written for exactly this purpose ("Naming these explicitly so scope
-   doesn't quietly creep, same as Balise's own overview does"). It names six
-   non-goals — rendering, `ttc_estimates`/`fpga_metrics`, concurrent-run
-   orchestration, IMU bias/drift, Balise-specific coupling, VIO scoring. The
-   service layer is not among them. Its two-phase split (A = trajectory/noise/
-   faults, B = Isaac Sim) has no phase that would ever contain the service.
+3. **It answers the volume question that Milestone 3 exists to answer.**
+   `MIRAGE_OVERVIEW.md:106` — "one run per CLI invocation; **loop the CLI for
+   volume**". Batch sweeps across N seeds/noise configs is exactly "volume",
+   and the overview names an alternative mechanism for it. Reading line 106 as
+   *only* a ban on simultaneity misses that its second clause is an affirmative
+   execution model, not a caveat. Line 115 repeats it: "Mirage stays
+   single-run-per-invocation **by design**."
 
-4. **The overview was authored fresh, not edited down.** `git show 6870f0f`
-   (the first commit, "docs: add project overview") added
-   `MIRAGE_OVERVIEW.md` in one shot at 147 lines. `git diff 6870f0f --
-   MIRAGE_OVERVIEW.md` shows only two subsequent changes in 24 commits: the
-   Status block (`f01f6fc`) and an auth-staleness sentence. Nothing about a
-   service was ever written and then removed. The overview simply re-framed
-   the project around the engine and never addressed the service layer's
-   existence either way.
+4. **It takes an explicit anti-platform stance.**
+   `MIRAGE_OVERVIEW.md:147`, in Prior Art — `evo` is cited as "a narrow,
+   composable Python tool that does one job... and **a model for keeping Mirage
+   itself narrowly scoped rather than becoming a platform**." A scenario
+   registry + job queue + worker + results API is the platform shape being
+   rejected here by name.
 
-5. **`mirage/batch.py` is not Milestone 3.** Despite the name, it has nothing
-   to do with batch sweeps. It is `build_pose_batches` / `build_imu_batches` —
-   chunking a flat list of samples into 50-record *ingest* batches for
-   `POST /runs/{id}/{stream}`. It is the "batch" of "idempotent batch ingest",
-   not the "batch" of "batch submission". No sweep logic exists anywhere.
+Structurally, the overview is also exhaustive rather than partial: "Core
+Components" enumerates exactly six (scenario config, trajectory generator,
+noise model, fault injector, generic ingest client, CLI) and terminates at a
+CLI; the Phase A roadmap enumerates exactly seven steps and contains no
+service step; the Phase A/B split is engine-vs-Isaac-Sim, with no phase into
+which a service would ever fall. And the repo followed it: all 24 commits and
+both plan docs implement that scope, and `f01f6fc` declares "Phase A is done"
+with only two open items (live tests, GPU-blocked Phase B).
 
-6. **The portfolio spec pre-authorised dropping only Milestone 3, not the
-   service.** Its own Timeline Load Check says: "if it's not holding up in
-   practice, drop Mirage's milestone 3 (batch sweeps) to a stretch goal rather
-   than cutting the service outright; a thin Mirage still unblocks Escadrille's
-   simulated agents later". So even the escape hatch the spec offers keeps the
-   service and cuts the sweeps — the opposite of what happened.
+What Phase A built maps cleanly onto the portfolio spec's **Milestone 1**
+("Manual scenario runner (script, not service)"). Milestones 2–4 were not
+skipped by accident; the project was redefined so that they are not its
+milestones.
 
-**Conclusion:** the orchestration service is a genuine, unacknowledged gap, and
-the largest one in the repo. It is pure Python + Postgres — no GPU, no
-hardware, no paid service, and Balise's Postgres/FastAPI/Alembic house style is
-already established next door to copy from. What Phase A actually built is the
-portfolio spec's **Milestone 1** ("Manual scenario runner (script, not
-service) — validate the sim harness itself works end to end") — a good and
-complete Milestone 1, but Milestones 2 and 3 are absent.
+**Correction of an earlier draft of this audit.** The first version of this
+document concluded the opposite — that the service was "never built and never
+deliberately re-scoped away", and should therefore be built. That conclusion
+rested on the absence of a sentence explicitly cancelling the service, and on
+reading `MIRAGE_OVERVIEW.md:106`/`:115` as narrowly about concurrency. An
+independent Codex review challenged both, and it was right: an implicit
+re-scope enacted through a rename, an infrastructure exclusion, a stated
+alternative volume mechanism, an anti-platform design stance, and an
+exhaustive component list is a deliberate re-scope. Demanding a literal
+cancellation sentence sets a standard no re-scope would ever meet. The
+portfolio spec's Timeline Load Check ("drop Mirage's milestone 3... rather than
+cutting the service outright") shows only that the portfolio author considered
+the service load-bearing *when that document was written*; it does not give the
+older document precedence over the project's own later one.
 
-**What is correctly out of scope and must stay out:** Phase B / Isaac Sim
-(GPU-blocked, explicitly sequenced later, so the worker's "job" is a Mirage
-scenario, not an Isaac Sim subprocess); parallel workers (portfolio spec's own
-stretch, and the overview's Escadrille non-goal); `guidance_mode` /
-`terminal-guidance` semantics, which presuppose a guidance algorithm that does
-not exist in this stack yet — the `GET /jobs?...` filter should filter on
-something Mirage actually has.
+### Finding R1 — the two specs are irreconcilable and nothing in the repo says so
 
-### Finding R1 — orchestration service layer entirely absent
-
-- **Promised by:** `autonomy-infra-projects.md` § 2, "Scope" (job submission
-  API, worker, results API), "Data Model" (`scenarios`/`jobs` tables),
-  "Architecture" (Postgres-backed queue, wall-clock watchdog), "API Surface"
-  (5 endpoints), "Milestones" 2–3.
-- **Code location that fails to deliver:** the entire `mirage/` package. There
-  is no `mirage/api/`, no `models.py`, no `migrations/`, no worker, no
-  `jobs`/`scenarios` table, no `balise_run_id` anywhere in the repo. There is
-  no FastAPI, SQLAlchemy, alembic, asyncpg, or pydantic-settings dependency in
-  `pyproject.toml` (deps are exactly `typer`, `httpx`, `pyyaml`).
-- **Severity:** High (largest gap in the repo).
-- **Proposed fix:** build the service layer as a new `mirage/service/`
-  subpackage alongside — not replacing — the existing CLI/engine, which becomes
-  the thing the worker calls. Scenario registry + `jobs` table + Postgres
-  `FOR UPDATE SKIP LOCKED` queue + single worker with a wall-clock watchdog
-  distinct from the scenario's `duration_s` + the five documented endpoints +
-  batch sweeps (`POST /jobs` accepting a sweep of N seeds/noise overrides,
-  `GET /jobs?scenario_id=` aggregating across them). Balise house style:
-  FastAPI, async SQLAlchemy 2.0 `Mapped[...]`, numbered Alembic revisions with
-  real `downgrade()`, pydantic-settings, `X-API-Key` auth, pytest +
-  httpx `ASGITransport`. Write a plan doc and get it reviewed before coding.
-
----
+- **Promised by:** nothing — that is the finding. The portfolio spec still
+  describes Mirage as an orchestration service; `MIRAGE_OVERVIEW.md` describes
+  a generator and CLI; neither document acknowledges the other, so a reader
+  arriving at either one cannot tell which is current.
+- **Code location:** N/A — documentation only.
+- **Severity:** Medium (as a documentation gap). **Not** an implementation gap.
+- **Proposed fix:** record the re-scope in `MIRAGE_OVERVIEW.md` — state that
+  the portfolio spec's orchestration-service design is superseded, and why.
+  **Do not build the service as a "gap fix."** If a submittable/queryable
+  Mirage is still wanted, it is a new product decision needing its own
+  approval and its own phase, not something smuggled in under an audit.
 
 ## Part 2 — Live integration tests (overview Status open item)
 
@@ -183,9 +168,13 @@ within that batch" (this *looked* like drift and is not).
   empty, already-ended `sim` run in Balise ("Run 5 complete: 0 pose records,
   0 imu records sent"). Garbage in the telemetry store is worse than a crash.
 - **Severity:** Medium.
-- **Proposed fix:** validate in `load_scenario` — `duration_s > 0`,
-  `pose_hz > 0`, `imu_hz > 0`, noise stds `>= 0`, fault `t >= 0`, windowed
-  fault `duration_s > 0` — all raising `ScenarioError`.
+- **Proposed fix:** validate in `load_scenario` — non-empty `name`,
+  `duration_s > 0`, `pose_hz > 0`, `imu_hz > 0`, noise stds `>= 0`, fault
+  `t >= 0`, windowed fault `duration_s > 0`, positive `random_walk` bounds, and
+  a finite check on every numeric field — all raising `ScenarioError`. The
+  finite check is not theoretical: Balise types record `t` as
+  `Annotated[float, Field(allow_inf_nan=False)]`, so a NaN reaching the wire is
+  a 422 from the server rather than a clean local error.
 
 ### Finding A3 — "sensor **noise** spikes" fault type does not exist
 
@@ -198,9 +187,14 @@ within that batch" (this *looked* like drift and is not).
   `FaultEvent.__post_init__` would reject one. Nothing anywhere multiplies or
   inflates the noise std for a window.
 - **Severity:** Medium — one of the four named fault types is half-missing.
-- **Proposed fix:** add a `noise_spike` data fault with a magnitude multiplier
-  applied to the pose/IMU noise std inside its window, applied in
-  `mirage/noise.py`'s sample generation, plus tests.
+- **Proposed fix:** add a `noise_spike` data fault carrying an explicit
+  `magnitude` (extra standard deviation, **added** to the scenario's base
+  noise for the duration of the window). A *multiplier* would be the obvious
+  design and is wrong: every shipped scenario and every test fixture is free to
+  set `pose_std_m: 0.0`, and any multiple of zero is zero, so a multiplicative
+  spike would silently do nothing. Requires a new `magnitude` field on
+  `FaultEvent` and threading the fault list into `mirage/noise.py`'s sample
+  generation.
 
 ### Finding A4 — "late delivery" half of the out-of-order fault does not exist
 
@@ -216,12 +210,14 @@ within that batch" (this *looked* like drift and is not).
 - **Severity:** Low–Medium. The delivery-order half is real and tested; the
   "delayed well past generation time" half is unimplemented, and it is the half
   that actually exercises a backend's late-arrival handling.
-- **Proposed fix:** either implement a `late_delivery` fault (defer an affected
-  batch until the end of its stream's send sequence, `duration_s` controlling
-  how far) or amend `MIRAGE_OVERVIEW.md:39`/`:124` to promise only reordering.
-  Implementing is preferable — deferring a batch to the end of the sequence is
-  a few lines in `plan_delivery` and directly exercises Balise's idempotency
-  ledger under out-of-band arrival.
+- **Proposed fix:** implement a `late_delivery` fault *and* correct the doc.
+  The engine is not real-time — it sends as fast as the network allows — so
+  "delayed well past generation time" cannot mean wall-clock delay without
+  inventing a clock. The honest semantic is ordinal: an affected batch is
+  deferred to the **end of its stream's send sequence**, so it arrives after
+  every batch generated later than it. That is genuinely out-of-band arrival
+  and exercises the same backend behaviour, and `MIRAGE_OVERVIEW.md:39` should
+  say so rather than implying wall-clock lateness.
 
 ### Finding A5 — `mirage run`'s summary omits two of the three things it promises
 
@@ -233,8 +229,11 @@ within that batch" (this *looked* like drift and is not).
   counts fault activations, and an unrecovered error escapes as an exception
   rather than being summarised (see A1).
 - **Severity:** Low.
-- **Proposed fix:** have `execute_scenario` count triggered faults by type and
-  return them; print them in `run()`'s summary line.
+- **Proposed fix:** have `execute_scenario` count faults *actually triggered*
+  by type — not the count configured in the YAML, which is what
+  `mirage scenarios list` already shows and is a different number (a fault
+  scheduled past `duration_s` is configured but never triggers) — and return
+  them for `run()` to print. The "unrecovered errors" half is A1's job.
 
 ### Finding A6 — `config_json` records the scenario name but not its params
 
@@ -260,6 +259,104 @@ within that batch" (this *looked* like drift and is not).
 - **Severity:** Low (doc-only; stdlib `math` is the better call for closed-form
   scalar primitives, so the code is right and the doc is stale).
 - **Proposed fix:** amend `MIRAGE_OVERVIEW.md:96` to say stdlib `math`.
+
+### Finding A8 — runs are not reproducible: the noise RNG is never seeded
+
+- **Promised by:** `MIRAGE_OVERVIEW.md:26` — "Scenarios are **reusable,
+  diffable**... the way a regression-test suite would"; `MIRAGE_OVERVIEW.md:60`
+  lists `seed` among the parameters a primitive takes; the whole premise of a
+  "known-tricky case" library is that a case reproduces.
+- **Code location:** `mirage/cli.py` `execute_scenario(scenario, client,
+  rng=None)` does `rng = rng or random.Random()` — a fresh, unseeded RNG per
+  invocation. There is no top-level `seed` in the scenario schema
+  (`mirage/scenario.py` `Scenario`) and no `--seed` flag on `mirage run`. Only
+  `RandomWalkTrajectory` takes a seed, and that seeds waypoint layout, not the
+  sensor noise added on top of it.
+- **Observed:** running the identical scenario object twice through
+  `execute_scenario` produced first-record `x` values of `0.0513…` and
+  `-0.1311…`. The same YAML produces different data every time.
+- **Severity:** Medium. It is the difference between a regression suite and a
+  random data generator, and it is a prerequisite for A6 being useful (there is
+  no point recording params in `config_json` if the params do not determine the
+  output).
+- **Proposed fix:** optional top-level `seed:` in the scenario schema, threaded
+  into `execute_scenario`'s RNG, plus a `--seed` CLI flag that overrides it;
+  record the effective seed in `config_json` (A6). Absent seed keeps today's
+  nondeterministic behaviour.
+
+### Finding A9 — the overview's network-drop description is false, and the correction lives only in a plan doc
+
+- **Promised by:** `MIRAGE_OVERVIEW.md:37` — "**Network drops** — the client
+  loses connectivity for a window, then must recover and **deliver the
+  backlog**."
+- **Code location:** `mirage/delivery.py` `FaultSchedule.network_drop_active`
+  + `mirage/client.py` `send_batch(simulate_failure_once=True)`. The real
+  behaviour is N *independent* single-attempt failures — one per batch
+  overlapping the window — each immediately retried after a 0.5 s backoff.
+  There is no connectivity window, no buffer, and no backlog flush.
+- **Note:** this divergence *is* accurately documented — in
+  `docs/superpowers/plans/2026-08-13-mirage-phase-a-core-engine.md`'s Global
+  Constraints, which spells it out precisely. But a reader of the public
+  overview is told something untrue, and plan docs are not where an operator
+  looks.
+- **Severity:** Low (doc-only; the behaviour is a reasonable model and is
+  disclosed somewhere).
+- **Proposed fix:** move the plan doc's honest description into
+  `MIRAGE_OVERVIEW.md:37`.
+
+### Finding A10 — a permanently failed delivery leaves an un-ended run in Balise with no operator signal
+
+- **Promised by:** `MIRAGE_OVERVIEW.md:49` — the CLI "marks `ended_at`... and
+  prints a summary (... any unrecovered errors)".
+- **Code location:** `mirage/cli.py` `execute_scenario` calls
+  `client.create_run(...)` before delivery and `client.end_run(run_id)` only
+  after every batch succeeds. A `DeliveryError` in between propagates, so the
+  run row exists in Balise, is partially populated, and has `ended_at IS NULL`
+  forever — and the CLI's output does not name it.
+- **Note:** the Phase A plan's fifth review pass discovered this empirically
+  and reasoned it is not worth "fixing" by marking a partial run as cleanly
+  ended (which would misrepresent it) or by adding a failure status (which
+  would extend Balise's contract). That reasoning is sound. What is missing is
+  the operator signal.
+- **Severity:** Low.
+- **Proposed fix:** fold into A1 — the error message the CLI prints on
+  `DeliveryError` should name the `run_id` left un-ended, so the orphan is
+  findable. No contract change needed.
+
+### Finding A11 — client retry applies only to batch sends, not run lifecycle calls (disclosed, not a defect)
+
+- `MIRAGE_OVERVIEW.md:42` describes the client as "implementing retry-on-failure
+  buffering"; `mirage/client.py` retries only `send_batch`, while `create_run`
+  and `end_run` call `raise_for_status()` once. The Phase A plan reviewed this
+  and accepted it deliberately ("the overview scopes fault injection to batch
+  delivery specifically, not run-lifecycle calls").
+- **Severity:** Informational. Listed so it is not re-discovered as a bug. The
+  practical consequence — a raw `httpx.ConnectError` traceback when the target
+  is down — is A1's problem, not a retry-policy problem.
+
+### Finding A12 — `scenarios/` is not packaged, against the "pip-installable CLI tool" framing (disclosed, not a defect)
+
+- `MIRAGE_OVERVIEW.md:99` calls Phase A "a pip-installable CLI tool", but
+  `pyproject.toml`'s `[tool.setuptools.packages.find]` includes only `mirage*`,
+  so `mirage scenarios list` — which defaults to a `scenarios/` directory
+  relative to the working directory — only works from a repo checkout. The
+  scenario-library plan considered packaging the YAML and rejected it with a
+  written rationale (Mirage is not published to PyPI; every documented example
+  already assumes a checkout).
+- **Severity:** Informational. Consistent with `README.md`, which documents the
+  checkout workflow. No change proposed.
+
+### Observation (no finding) — Mirage knows exact ground truth and never declares it
+
+Balise's `runs` table has a `ground_truth_end_pose_json` column, settable via
+`PATCH /runs/{id}`, and its `GET /runs/{id}/summary` computes a `drift_meters`
+from it. Verified live: a Mirage run reports `"drift_meters": null,
+"drift_note": "not computed (no ground truth declared)"`. Mirage's trajectories
+are closed-form, so it knows the exact end pose for free. This is *not* filed
+as a finding: `MIRAGE_OVERVIEW.md:110` scopes VIO accuracy scoring to Phase B,
+and the overview's ingest contract lists only `{platform, source_type,
+config_json, git_commit}`. Recorded as an opportunity for whoever scopes
+Phase B, not as an unmet promise.
 
 ### Audited and found clean (no finding)
 
