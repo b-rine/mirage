@@ -17,7 +17,7 @@ jobs:
           cache: pip
 
       - name: Install
-        run: pip install -e ".[dev]"
+        run: pip install -r requirements.lock -e ".[dev]"
 
       # No services and no migrations: Mirage is a pip-installable CLI that
       # targets someone else's ingest endpoint. The three live tests that need a
