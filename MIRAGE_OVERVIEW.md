@@ -9,7 +9,7 @@ Two phases, split because they have genuinely different scope and dependencies:
 - **Phase A** — trajectory + noise + fault-injection engine. No GPU, no rendering. Build this now.
 - **Phase B** — Isaac Sim integration for photorealistic rendering and per-frame ground truth, enabling real VIO accuracy validation. GPU-dependent, built later on top of Phase A's concepts.
 
-## Status (as of 2026-08-23)
+## Status (as of 2026-08-25)
 
 Phase A is done, including the scenario-library stretch goal (`network-flaky-loop`, `long-duration-stress`, `sharp-maneuver` in `scenarios/`). Open items:
 - Phase B (Isaac Sim) is intentionally not started — GPU-dependent, sequenced later.
@@ -19,6 +19,7 @@ Closed since the last update (see [`docs/GAP_AUDIT.md`](./docs/GAP_AUDIT.md)):
 - All four documented fault families are now implemented — `noise_spike` and `late_delivery` closed the two half-missing ones.
 - Scenarios are reproducible (`seed:` / `--seed`), and `config_json` now records the full scenario rather than just its name.
 - Bad scenario input reports a clean error instead of a traceback, and out-of-range values are rejected at load.
+- **The generic ingest contract is now implemented twice** — Balise and [`phare`](https://github.com/b-rine/phare) (Go) — and this suite passes unchanged against both. Building the second implementation surfaced two gaps in the contract section (the undocumented read-back route this suite itself depends on, and the `id`-vs-`run_id` field name), both now fixed there.
 
 ## Relationship to the portfolio spec
 
