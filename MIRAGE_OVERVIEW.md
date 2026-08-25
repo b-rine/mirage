@@ -62,14 +62,44 @@ One command: creates the run (`POST /runs`, `source_type=sim`, `config_json` cap
 This is the one thing Mirage is coupled to, and it's coupled to a documented shape, not to Balise's code:
 
 ```
-POST   /runs                    → {platform, source_type, config_json, git_commit} → run_id
-PATCH  /runs/{id}                → mark ended_at
+POST   /runs                     → {platform, source_type, config_json, git_commit}
+                                 ← 201 {"id": <int>, ...}   ← the run id is the `id` field
+PATCH  /runs/{id}                → {mark_ended: true}       ← mark ended_at
+                                 ← 200
 
-POST   /runs/{id}/{stream}        → {batch_id, records: [{seq, t, ...fields}, ...]}
+POST   /runs/{id}/{stream}       → {batch_id, records: [{seq, t, ...fields}, ...]}
+                                 ← 202 {"status": "accepted"} for a new batch_id
+                                 ← 202 {"status": "duplicate"} for one already seen
                                      idempotent: resending the same batch_id is a no-op
+
+GET    /runs/{id}/{stream}       ← 200 [{id, run_id, t, ...fields}, ...] ordered by t
+                                     read-back; needed to verify a delivery landed
 ```
 
+Every route takes an optional `X-API-Key` header (required by Balise, optional
+in the client because a future target might not want one). `GET /health` is
+outside it.
+
+Three details are called out explicitly because a second implementation of this
+contract got each of them wrong from the prose alone, and Mirage's own
+conformance suite caught it:
+
+- **The run id comes back as `id`, not `run_id`.** `IngestClient.create_run`
+  reads `resp.json()["id"]`. The arrow above used to read `→ run_id`, which
+  describes the *value* and reads like the *field name*.
+- **`GET /runs/{id}/{stream}` is part of the contract, not an extra.**
+  `tests/test_integration.py` proves the idempotency guarantee by reading the
+  stream back and counting rows — a target that implements only the three POST/
+  PATCH routes cannot pass Mirage's conformance suite, however correct its
+  ingest is. Rows come back ordered by ascending `t`.
+- **A duplicate batch is a success, not a conflict.** Both outcomes are `202`
+  with the same body shape; only `status` differs. Returning `409` for a
+  duplicate would break the client's blind-resend-on-retry behaviour, which is
+  the entire point of the `batch_id`.
+
 Balise already implements this exactly, because Balise designed it for itself first. Mirage adopts it rather than inventing a competing one. A future Mirage target only needs to speak this contract — no Mirage-specific code, no schema knowledge beyond "batched, timestamped, idempotent."
+
+The contract has now actually been implemented twice: by Balise (Python/FastAPI/SQLAlchemy on Postgres+TimescaleDB) and by [`phare`](https://github.com/b-rine/phare) (Go/net-http/pgx on plain Postgres). Mirage's suite passes unchanged against both, which is the only real evidence that this document describes a contract rather than one service's implementation.
 
 ## Streams (Phase A)
 
