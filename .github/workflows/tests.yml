@@ -14,14 +14,18 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
-          cache: pip
+
+      - uses: astral-sh/setup-uv@v7
+        with:
+          version: "0.13.9"
+          enable-cache: true
 
       - name: Install
-        run: pip install -r requirements.lock -e ".[dev]"
+        run: uv sync --locked --extra dev
 
       # No services and no migrations: Mirage is a pip-installable CLI that
       # targets someone else's ingest endpoint. The three live tests that need a
       # real Balise are env-gated on MIRAGE_TEST_BALISE_URL and skip here; they
       # are exercised manually against a live instance.
       - name: Test
-        run: pytest -q
+        run: uv run --no-sync pytest -q
