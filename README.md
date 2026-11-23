@@ -5,8 +5,8 @@ Mirage generates synthetic pose/IMU data from config-driven scenarios and stream
 ## Running locally
 
 ```bash
-python -m venv .venv && source .venv/bin/activate
-pip install -r requirements.lock -e ".[dev]"    # reproducible install; what CI uses
+uv sync --extra dev    # installs from uv.lock; what CI uses
+source .venv/bin/activate
 mirage run scenarios/network-flaky-loop.yaml --target http://localhost:8000 --api-key balise-dev-key
 ```
 
