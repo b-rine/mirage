@@ -4,7 +4,7 @@ from typer.testing import CliRunner
 
 from mirage.cli import app
 from mirage.client import DeliveryError, IngestClient
-from mirage.scenario import ScenarioError
+from mirage.scenario import ScenarioError, load_scenario
 
 runner = CliRunner()
 
@@ -97,8 +97,6 @@ def test_run_permanent_delivery_failure_names_the_unended_run(tmp_path, monkeypa
 
 
 def test_load_scenario_missing_file_raises_scenario_error(tmp_path):
-    from mirage.scenario import load_scenario
-
     with pytest.raises(ScenarioError):
         load_scenario(str(tmp_path / "absent.yaml"))
 
@@ -149,3 +147,25 @@ def test_run_rejects_non_finite_trajectory_before_sending(
     _assert_clean_failure(result)
     assert field in result.stdout
     assert "Traceback" not in result.output
+
+
+@pytest.mark.parametrize(
+    "field, duration, trajectory, seed",
+    [
+        ("duration_s", "true", "{type: straight_line, speed_mps: 1}", "1"),
+        ("speed_mps", "1", "{type: straight_line, speed_mps: true}", "1"),
+        ("speed_mps", "1", "{type: straight_line, speed_mps: 1" + "0" * 400 + "}", "1"),
+        ("trajectory.seed", "1", "{type: random_walk, bounds_m: [2, 2], seed: true}", "1"),
+        ("seed", "1", "{type: straight_line, speed_mps: 1}", "true"),
+    ],
+)
+def test_load_scenario_rejects_booleans_and_overflowing_numbers(
+    tmp_path, field, duration, trajectory, seed
+):
+    path = tmp_path / "scenario.yaml"
+    path.write_text(
+        f"name: invalid\nduration_s: {duration}\nseed: {seed}\ntrajectory: {trajectory}\n"
+        "sensors: {pose_hz: 10, imu_hz: 10}\n"
+    )
+    with pytest.raises(ScenarioError, match=f"'{field}'"):
+        load_scenario(str(path))

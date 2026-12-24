@@ -21,9 +21,11 @@ class ScenarioError(ValueError):
 
 
 def _number(value, field_name: str) -> float:
+    if isinstance(value, bool):
+        raise ScenarioError(f"'{field_name}' must be a number, got {value!r}")
     try:
         number = float(value)
-    except (TypeError, ValueError) as e:
+    except (TypeError, ValueError, OverflowError) as e:
         raise ScenarioError(f"'{field_name}' must be a number, got {value!r}") from e
     if not math.isfinite(number):
         # Balise types record `t` as allow_inf_nan=False, so a NaN that reaches
@@ -93,7 +95,7 @@ def _build_trajectory(traj_cfg: dict, duration_s: float) -> Trajectory:
         if len(bounds) != 2:
             raise ScenarioError(f"'bounds_m' must be a pair [x, y], got {bounds!r}")
         seed = params["seed"]
-        if not isinstance(seed, int):
+        if type(seed) is not int:
             raise ScenarioError(f"'trajectory.seed' must be an integer, got {seed!r}")
         return RandomWalkTrajectory(
             duration_s=duration_s,
@@ -155,7 +157,7 @@ def load_scenario(path: str) -> Scenario:
         )
         faults = [_build_fault(f) for f in raw.get("faults", [])]
         seed = raw.get("seed")
-        if seed is not None and not isinstance(seed, int):
+        if seed is not None and type(seed) is not int:
             raise ScenarioError(f"'seed' must be an integer, got {seed!r}")
     except ScenarioError:
         raise
