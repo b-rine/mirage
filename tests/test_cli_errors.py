@@ -169,3 +169,56 @@ def test_load_scenario_rejects_booleans_and_overflowing_numbers(
     )
     with pytest.raises(ScenarioError, match=f"'{field}'"):
         load_scenario(str(path))
+
+
+@pytest.mark.parametrize(
+    "scenario",
+    [
+        "trajectory: {type: straight_line, speed_mps: 1.0e+308}",
+        "trajectory: {type: loop, radius_m: 1.0e-300, speed_mps: 1.0e+308}",
+        "trajectory: {type: random_walk, bounds_m: [1.0e+308, 2], seed: 1}",
+        "trajectory: {type: random_walk, bounds_m: [2, 2], seed: 1, waypoint_interval_s: 1.0e-300}",
+        "duration_s: 1.0e+300",
+        "sensors: {pose_hz: 1.0e+300, imu_hz: 10}",
+        "sensors: {pose_hz: 10, imu_hz: 1.0e+308}",
+        "sensors: {pose_hz: 10, imu_hz: 10, noise: {pose_std_m: 1.7e+308}}",
+        "sensors: {pose_hz: 10, imu_hz: 10, noise: {imu_accel_std: 1.7e+308}}",
+        "faults: [{t: 0, type: noise_spike, duration_s: 1, magnitude: 1.7e+308}]",
+    ],
+)
+def test_run_rejects_extreme_values_before_sending(tmp_path, monkeypatch, scenario):
+    fields = {
+        "name": "extreme",
+        "seed": "1",
+        "duration_s": "3",
+        "trajectory": "{type: straight_line, speed_mps: 1}",
+        "sensors": "{pose_hz: 10, imu_hz: 10}",
+    }
+    key, value = scenario.split(": ", 1)
+    path = tmp_path / "scenario.yaml"
+    path.write_text("".join(f"{k}: {v}\n" for k, v in {**fields, key: value}.items()))
+
+    def unexpected_request(request):
+        pytest.fail(f"Unexpected request to {request.url}")
+
+    with httpx.Client(transport=httpx.MockTransport(unexpected_request)) as http_client:
+        monkeypatch.setattr(
+            "mirage.cli._build_client",
+            lambda base_url, api_key: IngestClient(base_url=base_url, http_client=http_client),
+        )
+        result = runner.invoke(app, ["run", str(path), "--target", "http://target.example"])
+
+    _assert_clean_failure(result)
+
+
+def test_sample_limit_counts_the_sample_at_time_zero(tmp_path):
+    path = tmp_path / "scenario.yaml"
+    template = (
+        "name: long\nduration_s: 10000\ntrajectory: {{type: straight_line, speed_mps: 1}}\n"
+        "sensors: {{pose_hz: 1, imu_hz: {}}}\n"
+    )
+    path.write_text(template.format(999.9999))
+    load_scenario(str(path))
+    path.write_text(template.format(1000))
+    with pytest.raises(ScenarioError, match="'imu_hz' gives more than 10000000 samples"):
+        load_scenario(str(path))

@@ -16,6 +16,9 @@ from mirage.trajectories import (
 )
 
 
+MAX_SAMPLES = 10_000_000
+
+
 class ScenarioError(ValueError):
     pass
 
@@ -94,6 +97,13 @@ def _build_trajectory(traj_cfg: dict, duration_s: float) -> Trajectory:
         bounds = params["bounds_m"]
         if len(bounds) != 2:
             raise ScenarioError(f"'bounds_m' must be a pair [x, y], got {bounds!r}")
+        waypoint_interval_s = _positive(
+            params.get("waypoint_interval_s", 2.0), "waypoint_interval_s"
+        )
+        if duration_s / waypoint_interval_s >= MAX_SAMPLES - 1:
+            raise ScenarioError(
+                f"'waypoint_interval_s' gives more than {MAX_SAMPLES} waypoints over 'duration_s'"
+            )
         seed = params["seed"]
         if type(seed) is not int:
             raise ScenarioError(f"'trajectory.seed' must be an integer, got {seed!r}")
@@ -101,9 +111,7 @@ def _build_trajectory(traj_cfg: dict, duration_s: float) -> Trajectory:
             duration_s=duration_s,
             bounds_m=(_positive(bounds[0], "bounds_m[0]"), _positive(bounds[1], "bounds_m[1]")),
             seed=seed,
-            waypoint_interval_s=_positive(
-                params.get("waypoint_interval_s", 2.0), "waypoint_interval_s"
-            ),
+            waypoint_interval_s=waypoint_interval_s,
         )
     raise ScenarioError(
         f"Unknown trajectory type '{traj_type}'; "
@@ -155,13 +163,18 @@ def load_scenario(path: str) -> Scenario:
             imu_hz=_positive(sensors_raw["imu_hz"], "imu_hz"),
             noise=noise,
         )
+        for name_hz, hz in (("pose_hz", sensors.pose_hz), ("imu_hz", sensors.imu_hz)):
+            if duration_s * hz >= MAX_SAMPLES:
+                raise ScenarioError(
+                    f"'{name_hz}' gives more than {MAX_SAMPLES} samples over 'duration_s'"
+                )
         faults = [_build_fault(f) for f in raw.get("faults", [])]
         seed = raw.get("seed")
         if seed is not None and type(seed) is not int:
             raise ScenarioError(f"'seed' must be an integer, got {seed!r}")
     except ScenarioError:
         raise
-    except (KeyError, TypeError, AttributeError, ValueError, yaml.YAMLError) as e:
+    except (KeyError, TypeError, AttributeError, ValueError, OverflowError, yaml.YAMLError) as e:
         # any malformed-input shape (missing field, empty doc, wrong type, bad YAML) -> ScenarioError
         raise ScenarioError(f"Invalid or malformed scenario file: {e}") from e
 
