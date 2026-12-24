@@ -26,11 +26,8 @@ def test_all_shipped_scenarios_load_successfully():
 
 
 def test_shipped_scenario_internal_name_field_matches_filename_stem():
-    # Not a load_scenario requirement (the CLI's `show` command deliberately
-    # looks up by filename stem, not the internal name: field, per this
-    # plan's Global Constraints) -- but for the three files this repo ships,
-    # keeping them in sync avoids a confusing mismatch for anyone opening the
-    # file directly. A user's own scenario files are not held to this.
+    # The CLI looks up scenarios by filename stem. Matching names make the
+    # bundled files easier to identify. The loader accepts other names too.
     for stem in EXPECTED_NAMES:
         scenario = load_scenario(str(SCENARIOS_DIR / f"{stem}.yaml"))
         assert scenario.name == stem
