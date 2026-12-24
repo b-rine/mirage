@@ -74,21 +74,31 @@ def _build_trajectory(traj_cfg: dict, duration_s: float) -> Trajectory:
     traj_type = traj_cfg.get("type")
     params = {k: v for k, v in traj_cfg.items() if k != "type"}
     if traj_type == "loop":
-        return LoopTrajectory(radius_m=params["radius_m"], speed_mps=params["speed_mps"])
+        return LoopTrajectory(
+            radius_m=_positive(params["radius_m"], "radius_m"),
+            speed_mps=_positive(params["speed_mps"], "speed_mps"),
+        )
     if traj_type == "straight_line":
         return StraightLineTrajectory(
-            speed_mps=params["speed_mps"], heading_rad=params.get("heading_rad", 0.0)
+            speed_mps=_positive(params["speed_mps"], "speed_mps"),
+            heading_rad=_number(params.get("heading_rad", 0.0), "heading_rad"),
         )
     if traj_type == "figure_eight":
-        return FigureEightTrajectory(scale_m=params["scale_m"], speed_mps=params["speed_mps"])
+        return FigureEightTrajectory(
+            scale_m=_positive(params["scale_m"], "scale_m"),
+            speed_mps=_positive(params["speed_mps"], "speed_mps"),
+        )
     if traj_type == "random_walk":
         bounds = params["bounds_m"]
         if len(bounds) != 2:
             raise ScenarioError(f"'bounds_m' must be a pair [x, y], got {bounds!r}")
+        seed = params["seed"]
+        if not isinstance(seed, int):
+            raise ScenarioError(f"'trajectory.seed' must be an integer, got {seed!r}")
         return RandomWalkTrajectory(
             duration_s=duration_s,
             bounds_m=(_positive(bounds[0], "bounds_m[0]"), _positive(bounds[1], "bounds_m[1]")),
-            seed=params["seed"],
+            seed=seed,
             waypoint_interval_s=_positive(
                 params.get("waypoint_interval_s", 2.0), "waypoint_interval_s"
             ),
