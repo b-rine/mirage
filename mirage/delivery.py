@@ -48,6 +48,16 @@ class FaultSchedule:
         )
 
 
+def _swap_indices(batches: list[Batch], schedule: FaultSchedule) -> list[int]:
+    """Indices of batches that trade places with their successor. A batch moves
+    at most once, so adjacent faults cannot cascade."""
+    indices: list[int] = []
+    for i, batch in enumerate(batches[:-1]):
+        if schedule.out_of_order_at(batch) and (not indices or i > indices[-1] + 1):
+            indices.append(i)
+    return indices
+
+
 def plan_delivery(batches: list[Batch], schedule: FaultSchedule) -> list[DeliveryAction]:
     actions = [
         DeliveryAction(
@@ -58,19 +68,8 @@ def plan_delivery(batches: list[Batch], schedule: FaultSchedule) -> list[Deliver
         )
         for b in batches
     ]
-    # compute swaps from the original list, not while mutating actions,
-    # so one fault can't cascade into repeated swaps of the same batch
-    swap_indices = [
-        i
-        for i, b in enumerate(batches)
-        if schedule.out_of_order_at(b) and i + 1 < len(batches)
-    ]
-    swapped: set[int] = set()
-    for i in swap_indices:
-        if i in swapped or i + 1 in swapped:
-            continue
+    for i in _swap_indices(batches, schedule):
         actions[i], actions[i + 1] = actions[i + 1], actions[i]
-        swapped.update({i, i + 1})
     # deferral is ordinal, not wall-clock: the engine sends as fast as the
     # network allows, so "late" means "arrives after every batch generated
     # after it"
@@ -78,12 +77,15 @@ def plan_delivery(batches: list[Batch], schedule: FaultSchedule) -> list[Deliver
 
 
 def triggered_faults(
-    faults: list[FaultEvent], batches: list[Batch], sample_times: list[float]
+    faults: list[FaultEvent], streams: list[list[Batch]], sample_times: list[float]
 ) -> dict[str, int]:
     """How many faults of each type actually fired — a different number from
     how many the scenario configures (one scheduled past `duration_s` never
     intersects any data)."""
     counts: dict[str, int] = {}
+    batches = [b for stream in streams for b in stream]
+    schedule = FaultSchedule(faults)
+    swapped = [stream[i] for stream in streams for i in _swap_indices(stream, schedule)]
     for fault in faults:
         one = FaultSchedule([fault])
         if fault.type in DATA_FAULT_TYPES:
@@ -93,8 +95,7 @@ def triggered_faults(
         elif fault.type == "duplicate_batch":
             fired = any(one.duplicate_at(b) for b in batches)
         elif fault.type == "out_of_order":
-            # the last batch has nothing to swap with
-            fired = any(one.out_of_order_at(b) for b in batches[:-1])
+            fired = any(one.out_of_order_at(b) for b in swapped)
         else:
             fired = any(one.late_delivery_at(b) for b in batches)
         if fired:

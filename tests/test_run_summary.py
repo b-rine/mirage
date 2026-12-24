@@ -41,7 +41,7 @@ def test_triggered_faults_counts_only_faults_that_intersect_real_data():
         FaultEvent(t=1.0, type="duplicate_batch"),
         FaultEvent(t=99.0, type="duplicate_batch"),
     ]
-    assert triggered_faults(faults, batches, []) == {"duplicate_batch": 1}
+    assert triggered_faults(faults, [batches], []) == {"duplicate_batch": 1}
 
 
 def test_triggered_faults_counts_data_faults_against_sample_times():
@@ -52,10 +52,21 @@ def test_triggered_faults_counts_data_faults_against_sample_times():
 
 def test_out_of_order_on_the_final_batch_does_not_count_as_triggered():
     batches = [_batch(0), _batch(1)]
-    assert triggered_faults([FaultEvent(t=1.0, type="out_of_order")], batches, []) == {}
-    assert triggered_faults([FaultEvent(t=0.0, type="out_of_order")], batches, []) == {
+    assert triggered_faults([FaultEvent(t=1.0, type="out_of_order")], [batches], []) == {}
+    assert triggered_faults([FaultEvent(t=0.0, type="out_of_order")], [batches], []) == {
         "out_of_order": 1
     }
+
+
+def test_out_of_order_needs_a_later_batch_in_the_same_stream():
+    fault = FaultEvent(t=0.0, type="out_of_order")
+    assert triggered_faults([fault], [[_batch(0)], [_batch(0)]], []) == {}
+
+
+def test_out_of_order_fault_skipped_by_an_adjacent_swap_does_not_count():
+    batches = [_batch(i) for i in range(3)]
+    faults = [FaultEvent(t=0.0, type="out_of_order"), FaultEvent(t=1.0, type="out_of_order")]
+    assert triggered_faults(faults, [batches], []) == {"out_of_order": 1}
 
 
 def _client():
