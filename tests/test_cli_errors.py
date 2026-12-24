@@ -4,7 +4,7 @@ from typer.testing import CliRunner
 
 from mirage.cli import app
 from mirage.client import DeliveryError, IngestClient
-from mirage.scenario import ScenarioError
+from mirage.scenario import ScenarioError, load_scenario
 
 runner = CliRunner()
 
@@ -97,11 +97,75 @@ def test_run_permanent_delivery_failure_names_the_unended_run(tmp_path, monkeypa
 
 
 def test_load_scenario_missing_file_raises_scenario_error(tmp_path):
-    from mirage.scenario import load_scenario
-
     with pytest.raises(ScenarioError):
         load_scenario(str(tmp_path / "absent.yaml"))
 
 
 def test_delivery_error_is_importable_for_cli_handling():
     assert issubclass(DeliveryError, Exception)
+
+
+@pytest.mark.parametrize("value", [".inf", ".nan"])
+@pytest.mark.parametrize(
+    "field, trajectory",
+    [
+        ("radius_m", "type: loop, radius_m: {}, speed_mps: 1"),
+        ("speed_mps", "type: loop, radius_m: 2, speed_mps: {}"),
+        ("speed_mps", "type: straight_line, speed_mps: {}"),
+        ("heading_rad", "type: straight_line, speed_mps: 1, heading_rad: {}"),
+        ("scale_m", "type: figure_eight, scale_m: {}, speed_mps: 1"),
+        ("speed_mps", "type: figure_eight, scale_m: 2, speed_mps: {}"),
+        ("bounds_m[0]", "type: random_walk, bounds_m: [{}, 2], seed: 1"),
+        ("bounds_m[1]", "type: random_walk, bounds_m: [2, {}], seed: 1"),
+        ("trajectory.seed", "type: random_walk, bounds_m: [2, 2], seed: {}"),
+        (
+            "waypoint_interval_s",
+            "type: random_walk, bounds_m: [2, 2], seed: 1, waypoint_interval_s: {}",
+        ),
+    ],
+)
+def test_run_rejects_non_finite_trajectory_before_sending(
+    tmp_path, monkeypatch, field, trajectory, value
+):
+    path = tmp_path / "scenario.yaml"
+    path.write_text(
+        "name: invalid\nduration_s: 1\n"
+        f"trajectory: {{{trajectory.format(value)}}}\n"
+        "sensors: {pose_hz: 10, imu_hz: 10}\n"
+    )
+
+    def unexpected_request(request):
+        pytest.fail(f"Unexpected request to {request.url}")
+
+    with httpx.Client(transport=httpx.MockTransport(unexpected_request)) as http_client:
+        monkeypatch.setattr(
+            "mirage.cli._build_client",
+            lambda base_url, api_key: IngestClient(base_url=base_url, http_client=http_client),
+        )
+        result = runner.invoke(app, ["run", str(path), "--target", "http://target.example"])
+
+    _assert_clean_failure(result)
+    assert field in result.stdout
+    assert "Traceback" not in result.output
+
+
+@pytest.mark.parametrize(
+    "field, duration, trajectory, seed",
+    [
+        ("duration_s", "true", "{type: straight_line, speed_mps: 1}", "1"),
+        ("speed_mps", "1", "{type: straight_line, speed_mps: true}", "1"),
+        ("speed_mps", "1", "{type: straight_line, speed_mps: 1" + "0" * 400 + "}", "1"),
+        ("trajectory.seed", "1", "{type: random_walk, bounds_m: [2, 2], seed: true}", "1"),
+        ("seed", "1", "{type: straight_line, speed_mps: 1}", "true"),
+    ],
+)
+def test_load_scenario_rejects_booleans_and_overflowing_numbers(
+    tmp_path, field, duration, trajectory, seed
+):
+    path = tmp_path / "scenario.yaml"
+    path.write_text(
+        f"name: invalid\nduration_s: {duration}\nseed: {seed}\ntrajectory: {trajectory}\n"
+        "sensors: {pose_hz: 10, imu_hz: 10}\n"
+    )
+    with pytest.raises(ScenarioError, match=f"'{field}'"):
+        load_scenario(str(path))

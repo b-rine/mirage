@@ -22,10 +22,8 @@ def _yaw_to_quat(yaw: float) -> tuple[float, float, float, float]:
 
 
 class Trajectory:
-    """Subclasses implement `_position_at`; `pose_at` derives heading by
-    finite-differencing position. Phase A only needs a plausible facing
-    direction, not exact angular velocity, so this is deliberately generic
-    rather than hand-derived per shape.
+    """Subclasses implement `_position_at`. For every shape, `pose_at`
+    estimates heading from two nearby positions using a forward difference.
     """
 
     _HEADING_EPS = 1e-4

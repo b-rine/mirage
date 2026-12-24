@@ -1,120 +1,100 @@
 # Mirage
 
-Scenario-driven synthetic pose/IMU generator for any backend that speaks Balise's idempotent-batch ingest contract
+Mirage generates synthetic pose and IMU data from a YAML scenario, adds faults such as dropped
+and duplicated batches, and sends it to a telemetry API over HTTP.
 
-## Overview
+[network-flaky-loop](scenarios/network-flaky-loop.yaml) follows a circle for 180 seconds.
+Three simulated network drops make 74 batches fail on their first attempt, and one duplicate fault
+resends a pose batch and an IMU batch. Mirage printed this on a run against Balise.
 
-Mirage reads a YAML scenario that defines a trajectory, sensor rates, noise, and
-faults, then sends synthetic pose and IMU batches to the target over HTTP. See
-[`MIRAGE_OVERVIEW.md`](./MIRAGE_OVERVIEW.md) for the design rationale.
+```text
+Run 5 complete: 5401 pose records, 36001 imu records sent; faults triggered: duplicate_batch x1, network_drop x3; no unrecovered errors.
+```
 
-### Scope
+## Related projects
 
-Mirage is a generator and CLI with one run per invocation and no service or
-database. See “Relationship to the portfolio spec” in
-[`MIRAGE_OVERVIEW.md`](./MIRAGE_OVERVIEW.md) and the audit in
-[`docs/GAP_AUDIT.md`](./docs/GAP_AUDIT.md).
+```mermaid
+flowchart LR
+    scenario["Scenario YAML<br/>path, sensors, faults"] --> mirage["<b>Mirage</b><br/>sends, retries, duplicates;<br/>tests count stored rows"]
+    mirage -->|"same HTTP contract"| balise["<b>Balise</b><br/>Python, FastAPI"]
+    mirage -->|"same HTTP contract"| phare["<b>Phare</b><br/>Go, net/http"]
+    balise --> tsdb[("TimescaleDB")]
+    phare --> pg[("PostgreSQL")]
+```
 
-## Tech stack
+Each run targets one backend; only the URL and API key change.
 
-- Python 3.12+
-- Typer for the CLI
-- HTTPX for HTTP ingest
-- PyYAML for scenario parsing
-- uv for dependency management
-- pytest for tests
+| Repo | What it is |
+|---|---|
+| [balise](https://github.com/b-rine/balise) | Telemetry ingest and query API in Python, on TimescaleDB. Start here. |
+| **mirage** | Generates synthetic runs with faults, and holds the [ingest contract](docs/INGEST_CONTRACT.md). |
+| [phare](https://github.com/b-rine/phare) | A second implementation of the contract in Go, on plain PostgreSQL. |
 
-## Getting started
+## Quick start
 
-### Running locally
-
-Install Python 3.12+ and uv, and have a compatible ingest backend running.
-From the repository root, install dependencies and run a bundled scenario.
-Replace the target URL and API key placeholders with your backend details.
-Omit `--api-key` if your backend accepts unauthenticated requests.
+Install Python 3.12 or later and uv. Start one backend. Run the matching command from the Mirage root.
 
 ```bash
 uv sync --locked --extra dev
-uv run --no-sync mirage run scenarios/network-flaky-loop.yaml --target '<backend-url>' --api-key '<your-key>'
+uv run --no-sync mirage scenarios list
+
+# Balise
+uv run --no-sync mirage run scenarios/network-flaky-loop.yaml --target http://127.0.0.1:8000 --api-key balise-dev-key
+
+# Phare
+uv run --no-sync mirage run scenarios/network-flaky-loop.yaml --target http://127.0.0.1:8090 --api-key phare-dev-key
 ```
 
-## Usage
+## Faults
 
-Run any scenario YAML by passing its path to the CLI.
+Each entry in `faults` needs a `type` and a non-negative time `t` in seconds.
+Window durations and spike magnitudes must be positive.
 
-```text
-mirage run <scenario.yaml> --target <backend-url> [--api-key <your-key>] [--seed <integer>]
-```
+| Type | Extra fields | Effect |
+|---|---|---|
+| `network_drop` | `duration_s` | The first attempt for each affected batch fails in the client before anything is sent. Mirage retries. |
+| `duplicate_batch` | — | Send the batch again with the same ID. |
+| `out_of_order` | — | Swap the batch with the next one if available. |
+| `late_delivery` | — | Send the batch at the end of its stream. |
+| `sensor_dropout` | `duration_s` | Drop every other sample in the window. |
+| `noise_spike` | `duration_s`, `magnitude` | Add the magnitude to each noise standard deviation. |
 
-Set `--seed` or a top-level `seed` in the scenario to make sensor noise
-reproducible. The CLI flag takes precedence. If both are omitted, Mirage
-initializes the sensor noise generator from system entropy.
+## Scenario format
 
-### Scenario library
+Use a [bundled scenario](scenarios/network-flaky-loop.yaml) or pass your own YAML path.
+Set `name`, positive `duration_s`, `trajectory` and `sensors`. The `faults` list is optional.
 
-`scenarios/` has a few named, reusable regression scenarios:
+| `trajectory.type` | Required parameters | Optional parameters (defaults) |
+|---|---|---|
+| `loop` | `radius_m`, `speed_mps` | — |
+| `straight_line` | `speed_mps` | `heading_rad` (0) |
+| `figure_eight` | `scale_m`, `speed_mps` | — |
+| `random_walk` | `bounds_m: [width, height]`, integer `seed` | `waypoint_interval_s` (2) |
 
-```bash
-mirage scenarios list
-mirage scenarios show sharp-maneuver
-```
+Under `sensors`, set positive `pose_hz` and `imu_hz`. Under `sensors.noise`,
+`pose_std_m`, `imu_accel_std` and `imu_gyro_std` each default to zero.
+For repeatable noise, set a top-level integer `seed`. The `--seed` flag overrides
+it. The random walk uses its own seed.
 
-- `network-flaky-loop` — delivery faults (network drops, a duplicate batch) on a loop trajectory
-- `long-duration-stress` — a long bounded random walk exercising sustained batch volume
-- `sharp-maneuver` — a tight, fast loop for kinematic stress testing
+## Limits
 
-Write your own scenario YAML and point `mirage run` at it directly — no need to add it to `scenarios/`.
-
-### Scenario format
-
-```yaml
-name: my-scenario
-seed: 1234 # optional; omit for a non-reproducible run
-duration_s: 60
-trajectory: # loop | straight_line | figure_eight | random_walk
-  type: loop
-  radius_m: 8
-  speed_mps: 1.5
-sensors:
-  pose_hz: 30
-  imu_hz: 200
-  noise: # all optional, default 0
-    pose_std_m: 0.02
-    imu_accel_std: 0.05
-    imu_gyro_std: 0.01
-faults:
-  - { t: 10, type: network_drop, duration_s: 5 } # first send of each affected batch fails, then retries
-  - { t: 20, type: duplicate_batch } # resend with an unchanged batch_id
-  - { t: 30, type: out_of_order } # swap with the next batch
-  - { t: 40, type: late_delivery } # defer the batch to the end of its stream
-  - { t: 50, type: sensor_dropout, duration_s: 3 } # thin samples inside the window
-  - { t: 55, type: noise_spike, duration_s: 2, magnitude: 0.5 } # extra noise std, added to the base
-```
-
-`network_drop`, `sensor_dropout`, and `noise_spike` span a window and require a
-positive `duration_s`. `noise_spike` also requires a positive `magnitude`. The
-other faults are scheduled at a single time `t`. Mirage rejects invalid numeric
-values, such as non-finite values and negative fault times, while loading the
-scenario. The CLI reports the error without a traceback.
-
-## Configuration
-
-- `MIRAGE_TEST_BALISE_URL`
-- `MIRAGE_TEST_BALISE_API_KEY`
+Mirage generates poses and IMU samples only, not camera frames or other sensors.
+It holds the run in memory and sends it without real-time pacing.
+The planar IMU omits gravity, bias and drift. See [Design](docs/DESIGN.md).
 
 ## Testing
 
-### Running the tests
-
-Run the same test command as CI after installing the development dependencies.
+Run `uv run --no-sync pytest -q` for offline tests with `MIRAGE_TEST_BALISE_URL` unset.
+For live tests, use either backend’s URL and key.
 
 ```bash
-uv run --no-sync pytest -q
+MIRAGE_TEST_BALISE_URL=http://127.0.0.1:8000 MIRAGE_TEST_BALISE_API_KEY=balise-dev-key \
+  uv run --no-sync pytest -q tests/test_integration.py
 ```
 
-Set `MIRAGE_TEST_BALISE_URL` to enable live integration tests against a running
-Balise instance. The live tests also read `MIRAGE_TEST_BALISE_API_KEY`.
+Three live Mirage tests (duplicate resend, retry after a simulated client-side drop, late delivery) pass unchanged against Balise and Phare. They send poses and IMU and read back poses only.
 
-## License
+Tested on 2026-12-24 with Mirage `0331657`, Balise `a860eed` (TimescaleDB on PostgreSQL 16)
+and Phare `97ee6a7` (PostgreSQL 19).
 
-This project is licensed under the MIT License. See [LICENSE](LICENSE) for details.
+[MIT license](LICENSE)

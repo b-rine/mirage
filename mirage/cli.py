@@ -158,7 +158,7 @@ def execute_scenario(
     pose_actions = plan_delivery(pose_batches, schedule)
     imu_actions = plan_delivery(imu_batches, schedule)
 
-    fired = triggered_faults(scenario.faults, pose_batches + imu_batches, generated_times)
+    fired = triggered_faults(scenario.faults, [pose_batches, imu_batches], generated_times)
 
     run_id = client.create_run(
         platform=platform,
