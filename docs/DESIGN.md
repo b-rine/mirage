@@ -29,7 +29,8 @@ its start and excludes its end.
 - Swaps use the original batch order. Each batch can swap at most once.
   Mirage then moves late batches to the end of their stream in relative order.
 
-The CLI counts matching fault events. One drop window can affect many batches.
+The CLI counts fault events that took effect. One drop window can affect many
+batches, and an out-of-order event counts only if its batch swaps.
 Record totals exclude duplicate sends.
 
 ## Delivery and limits
