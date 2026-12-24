@@ -33,6 +33,7 @@ Each run targets one backend; only the URL and API key change.
 ## Quick start
 
 Install Python 3.12 or later and uv. Start one backend. Run the matching command from the Mirage root.
+The run takes about a minute and prints nothing until it finishes.
 
 ```bash
 uv sync --locked --extra dev
@@ -80,6 +81,7 @@ it. The random walk uses its own seed.
 
 Mirage generates poses and IMU samples only, not camera frames or other sensors.
 It holds the run in memory and sends it without real-time pacing.
+Each sensor is limited to 10 million samples per run, which already needs several GB of memory.
 The planar IMU omits gravity, bias and drift. See [Design](docs/DESIGN.md).
 
 ## Testing

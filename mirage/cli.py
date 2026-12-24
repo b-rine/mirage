@@ -1,6 +1,7 @@
 # mirage/cli.py
 from __future__ import annotations
 
+import math
 import random
 from pathlib import Path
 from typing import NoReturn
@@ -12,7 +13,7 @@ from mirage.batch import build_imu_batches, build_pose_batches
 from mirage.client import DeliveryError, IngestClient
 from mirage.delivery import FaultSchedule, plan_delivery, triggered_faults
 from mirage.faults import apply_sensor_dropout
-from mirage.noise import generate_imu_samples, generate_pose_samples
+from mirage.noise import ImuSample, PoseSample, generate_imu_samples, generate_pose_samples
 from mirage.scenario import Scenario, ScenarioError, load_scenario, scenario_config_json
 
 app = typer.Typer()
@@ -115,6 +116,41 @@ def _build_client(base_url: str, api_key: str | None) -> IngestClient:
     return IngestClient(base_url=base_url, api_key=api_key)
 
 
+def _generate_samples(
+    scenario: Scenario, rng: random.Random
+) -> tuple[list[PoseSample], list[ImuSample]]:
+    noise = scenario.sensors.noise
+    try:
+        pose_samples = generate_pose_samples(
+            scenario.trajectory,
+            scenario.duration_s,
+            scenario.sensors.pose_hz,
+            noise.pose_std_m,
+            rng,
+            scenario.faults,
+        )
+        imu_samples = generate_imu_samples(
+            scenario.trajectory,
+            scenario.duration_s,
+            scenario.sensors.imu_hz,
+            noise.imu_accel_std,
+            noise.imu_gyro_std,
+            rng,
+            scenario.faults,
+        )
+        finite = all(
+            math.isfinite(v)
+            for samples in (pose_samples, imu_samples)
+            for s in samples
+            for v in vars(s).values()
+        )
+    except (ValueError, OverflowError):
+        finite = False
+    if not finite:
+        raise ScenarioError("scenario values are too extreme: generated samples are not finite")
+    return pose_samples, imu_samples
+
+
 def execute_scenario(
     scenario: Scenario,
     client: IngestClient,
@@ -124,25 +160,7 @@ def execute_scenario(
 ) -> dict:
     effective_seed = seed if seed is not None else scenario.seed
     rng = rng or random.Random(effective_seed)
-    noise = scenario.sensors.noise
-
-    pose_samples = generate_pose_samples(
-        scenario.trajectory,
-        scenario.duration_s,
-        scenario.sensors.pose_hz,
-        noise.pose_std_m,
-        rng,
-        scenario.faults,
-    )
-    imu_samples = generate_imu_samples(
-        scenario.trajectory,
-        scenario.duration_s,
-        scenario.sensors.imu_hz,
-        noise.imu_accel_std,
-        noise.imu_gyro_std,
-        rng,
-        scenario.faults,
-    )
+    pose_samples, imu_samples = _generate_samples(scenario, rng)
 
     # captured before dropout thins them, so a dropout window still counts as
     # triggered even if it removed every sample in range
@@ -207,7 +225,7 @@ def run(
     client = _build_client(target, api_key)
     try:
         summary = execute_scenario(scenario, client, seed=seed)
-    except DeliveryError as e:
+    except (ScenarioError, DeliveryError) as e:
         _fail(str(e))
     except httpx.HTTPError as e:
         _fail(f"could not reach target '{target}': {e}")
