@@ -4,7 +4,8 @@ Mirage generates synthetic pose and IMU data from a YAML scenario, adds faults s
 and duplicated batches, and sends it to a telemetry API over HTTP.
 
 [network-flaky-loop](scenarios/network-flaky-loop.yaml) follows a circle for 180 seconds.
-It simulates three network drops and resends a batch. Mirage printed this on a run against Balise.
+Three simulated network drops make 74 batches fail on their first attempt, and one duplicate fault
+resends a pose batch and an IMU batch. Mirage printed this on a run against Balise.
 
 ```text
 Run 5 complete: 5401 pose records, 36001 imu records sent; faults triggered: duplicate_batch x1, network_drop x3; no unrecovered errors.
