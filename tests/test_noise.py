@@ -122,3 +122,56 @@ def test_generate_imu_samples_gyro_rate_does_not_spike_across_yaw_wrap():
     )
     for s in samples:
         assert abs(s.gz) < abs(omega) + 0.5
+
+
+@pytest.mark.parametrize(
+    "duration, hz, count, last",
+    [
+        (0.29, 100, 30, 0.29),
+        (0.3, 10, 4, 0.3),
+        (3.75, 8.8, 34, 3.75),
+        (0.2899999999999999, 100, 29, 0.28),
+    ],
+)
+def test_decimal_sample_endpoints(duration, hz, count, last):
+    samples = generate_pose_samples(StraightLineTrajectory(1), duration, hz, 0, random.Random(1))
+    assert len(samples) == count
+    assert samples[-1].t == last
+    assert samples[-1].t <= duration
+
+
+def test_loop_acceleration_is_constant_in_body_frame():
+    traj = LoopTrajectory(radius_m=5, speed_mps=2)
+    samples = generate_imu_samples(traj, 16, 10, 0, 0, random.Random(1))
+    for sample in samples:
+        assert sample.ax == pytest.approx(0, abs=2e-5)
+        assert sample.ay == pytest.approx(0.8, abs=1e-6)
+
+
+def test_accelerometer_noise_is_added_in_body_axes():
+    traj = LoopTrajectory(radius_m=5, speed_mps=2)
+    sample = generate_imu_samples(traj, 1, 10, 0.1, 0, random.Random(1))[0]
+    rng = random.Random(1)
+    assert sample.ax == pytest.approx(rng.gauss(0, 0.1), abs=2e-5)
+    assert sample.ay == pytest.approx(0.8 + rng.gauss(0, 0.1), abs=1e-6)
+
+
+def test_rotating_body_acceleration_back_and_integrating_recovers_path():
+    traj = LoopTrajectory(radius_m=5, speed_mps=2)
+    samples = generate_imu_samples(traj, 5, 1000, 0, 0, random.Random(1))
+    dt = 0.001
+    x, y, vx, vy = 5, 0, 0, 2
+    for sample in samples:
+        pose = traj.pose_at(sample.t)
+        assert (x, y) == pytest.approx((pose.x, pose.y), abs=1e-6)
+        yaw = 2 * math.atan2(pose.qz, pose.qw)
+        c, s = math.cos(yaw), math.sin(yaw)
+        ax = c * sample.ax - s * sample.ay
+        ay = s * sample.ax + c * sample.ay
+        if sample.t == 0:
+            vx -= ax * dt / 2
+            vy -= ay * dt / 2
+        vx += ax * dt
+        vy += ay * dt
+        x += vx * dt
+        y += vy * dt

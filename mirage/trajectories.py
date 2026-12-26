@@ -5,6 +5,9 @@ import random
 from dataclasses import dataclass
 
 
+IMU_EPS = 1e-3
+
+
 @dataclass(frozen=True)
 class Pose:
     t: float
@@ -115,30 +118,35 @@ class RandomWalkTrajectory(Trajectory):
         self.bounds_m = bounds_m
         self.seed = seed
         self.waypoint_interval_s = waypoint_interval_s
-        self._times, self._points = self._generate_waypoints()
+        self._points = self._generate_waypoints()
 
-    def _generate_waypoints(self) -> tuple[list[float], list[tuple[float, float]]]:
+    @classmethod
+    def waypoint_count(cls, duration_s: float, interval_s: float) -> int:
+        # The forward IMU stencil and each pose's heading look past the last sample.
+        last_t = duration_s + 3 * IMU_EPS + cls._HEADING_EPS
+        return int(last_t / interval_s) + 4
+
+    def _generate_waypoints(self) -> list[tuple[float, float]]:
         rng = random.Random(self.seed)
         half_x, half_y = self.bounds_m[0] / 2, self.bounds_m[1] / 2
-        n_waypoints = max(2, int(self.duration_s / self.waypoint_interval_s) + 2)
-        times = [i * self.waypoint_interval_s for i in range(n_waypoints)]
-        points = [
+        return [
             (rng.uniform(-half_x, half_x), rng.uniform(-half_y, half_y))
-            for _ in range(n_waypoints)
+            for _ in range(self.waypoint_count(self.duration_s, self.waypoint_interval_s))
         ]
-        return times, points
 
     def _position_at(self, t: float) -> tuple[float, float, float]:
-        times, points = self._times, self._points
-        if t <= times[0]:
-            return (points[0][0], points[0][1], 0.0)
-        if t >= times[-1]:
-            return (points[-1][0], points[-1][1], 0.0)
-        for i in range(len(times) - 1):
-            if times[i] <= t <= times[i + 1]:
-                span = times[i + 1] - times[i]
-                frac = (t - times[i]) / span if span > 0 else 0.0
-                x = points[i][0] + frac * (points[i + 1][0] - points[i][0])
-                y = points[i][1] + frac * (points[i + 1][1] - points[i][1])
-                return (x, y, 0.0)
-        return (points[-1][0], points[-1][1], 0.0)
+        u = max(0.0, t / self.waypoint_interval_s)
+        if u >= len(self._points) - 3:
+            i, u = len(self._points) - 4, 1.0
+        else:
+            i = int(u)
+            u -= i
+        a, b, c, d = self._points[i : i + 4]
+        # Uniform cubic B-spline basis.
+        w0 = (1 - u)**3 / 6
+        w1 = (4 - 6 * u**2 + 3 * u**3) / 6
+        w2 = (1 + 3 * u + 3 * u**2 - 3 * u**3) / 6
+        w3 = u**3 / 6
+        x = w0 * a[0] + w1 * b[0] + w2 * c[0] + w3 * d[0]
+        y = w0 * a[1] + w1 * b[1] + w2 * c[1] + w3 * d[1]
+        return (x, y, 0.0)

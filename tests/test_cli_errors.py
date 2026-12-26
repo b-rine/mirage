@@ -176,7 +176,7 @@ def test_load_scenario_rejects_booleans_and_overflowing_numbers(
     [
         "trajectory: {type: straight_line, speed_mps: 1.0e+308}",
         "trajectory: {type: loop, radius_m: 1.0e-300, speed_mps: 1.0e+308}",
-        "trajectory: {type: random_walk, bounds_m: [1.0e+308, 2], seed: 1}",
+        "trajectory: {type: random_walk, bounds_m: [1.0e+308, 2], seed: 1, waypoint_interval_s: 0.1}",
         "trajectory: {type: random_walk, bounds_m: [2, 2], seed: 1, waypoint_interval_s: 1.0e-300}",
         "duration_s: 1.0e+300",
         "sensors: {pose_hz: 1.0e+300, imu_hz: 10}",
@@ -214,11 +214,14 @@ def test_run_rejects_extreme_values_before_sending(tmp_path, monkeypatch, scenar
 def test_sample_limit_counts_the_sample_at_time_zero(tmp_path):
     path = tmp_path / "scenario.yaml"
     template = (
-        "name: long\nduration_s: 10000\ntrajectory: {{type: straight_line, speed_mps: 1}}\n"
+        "name: long\nduration_s: {}\ntrajectory: {{type: straight_line, speed_mps: 1}}\n"
         "sensors: {{pose_hz: 1, imu_hz: {}}}\n"
     )
-    path.write_text(template.format(999.9999))
+    # The decimal product falls just below the limit but rounds up as a float.
+    path.write_text(template.format(3, 3333333.333333333))
     load_scenario(str(path))
-    path.write_text(template.format(1000))
+    path.write_text(template.format(10000, 999.9999))
+    load_scenario(str(path))
+    path.write_text(template.format(10000, 1000))
     with pytest.raises(ScenarioError, match="'imu_hz' gives more than 10000000 samples"):
         load_scenario(str(path))

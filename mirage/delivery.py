@@ -4,7 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from mirage.batch import Batch
-from mirage.faults import DATA_FAULT_TYPES, FaultEvent
+from mirage.faults import FaultEvent
 
 
 @dataclass
@@ -24,8 +24,7 @@ class FaultSchedule:
         for f in self.faults:
             if f.type != "network_drop":
                 continue
-            f_end = f.t + f.duration_s
-            if batch.t_max >= f.t and batch.t_min < f_end:
+            if batch.t_max >= f.t and batch.t_min < f.end_t:
                 return True
         return False
 
@@ -77,7 +76,7 @@ def plan_delivery(batches: list[Batch], schedule: FaultSchedule) -> list[Deliver
 
 
 def triggered_faults(
-    faults: list[FaultEvent], streams: list[list[Batch]], sample_times: list[float]
+    faults: list[FaultEvent], streams: list[list[Batch]], triggered_dropouts: set[int]
 ) -> dict[str, int]:
     """How many faults of each type actually fired — a different number from
     how many the scenario configures (one scheduled past `duration_s` never
@@ -86,10 +85,14 @@ def triggered_faults(
     batches = [b for stream in streams for b in stream]
     schedule = FaultSchedule(faults)
     swapped = [stream[i] for stream in streams for i in _swap_indices(stream, schedule)]
-    for fault in faults:
+    for i, fault in enumerate(faults):
         one = FaultSchedule([fault])
-        if fault.type in DATA_FAULT_TYPES:
-            fired = any(fault.active_at(t) for t in sample_times)
+        if fault.type == "sensor_dropout":
+            fired = i in triggered_dropouts
+        elif fault.type == "noise_spike":
+            fired = fault.magnitude > 0 and any(
+                fault.active_at(record["t"]) for b in batches for record in b.records
+            )
         elif fault.type == "network_drop":
             fired = any(one.network_drop_active(b) for b in batches)
         elif fault.type == "duplicate_batch":

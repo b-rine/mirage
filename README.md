@@ -75,14 +75,15 @@ Set `name`, positive `duration_s`, `trajectory` and `sensors`. The `faults` list
 Under `sensors`, set positive `pose_hz` and `imu_hz`. Under `sensors.noise`,
 `pose_std_m`, `imu_accel_std` and `imu_gyro_std` each default to zero.
 For repeatable noise, set a top-level integer `seed`. The `--seed` flag overrides
-it. The random walk uses its own seed.
+it. The random walk uses its own seed. It now follows a uniform cubic B-spline,
+so the same seed produces a different path than in earlier versions.
 
 ## Limits
 
 Mirage generates poses and IMU samples only, not camera frames or other sensors.
 It holds the run in memory and sends it without real-time pacing.
 Each sensor is limited to 10 million samples per run, which already needs several GB of memory.
-The planar IMU omits gravity, bias and drift. See [Design](docs/DESIGN.md).
+The planar IMU reports body-frame acceleration and omits gravity, bias and drift. See [Design](docs/DESIGN.md).
 
 ## Testing
 
