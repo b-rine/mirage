@@ -3,11 +3,21 @@
 ## Samples
 
 Mirage samples the same planar trajectory at the pose and IMU rates.
-It computes acceleration from second differences of position and yaw rate
+Each stream starts at zero and includes the endpoint when the decimal
+duration times the rate is an integer.
+
+The random walk uses seeded waypoints as control points of a uniform cubic
+B-spline. This keeps the path inside the bounds and makes acceleration
+continuous at the knots. Extra control points let Mirage evaluate derivatives
+past the final sample. Beyond the last spline segment, the position stays
+at that segment's endpoint.
+
+Mirage computes acceleration from second differences of position and yaw rate
 from changes in heading. It wraps angle differences at ±π so a turn across
 that boundary does not produce a false spike.
 
-The IMU uses the clean path. Pose noise cannot leak into acceleration.
+The IMU uses the clean path. Mirage rotates acceleration from world axes
+into the body frame using the inverse pose yaw before adding sensor noise.
 The only sensor noise is zero-mean Gaussian noise on position, acceleration
 and angular velocity. Orientation stays unchanged. The model omits gravity,
 bias and drift.
@@ -15,7 +25,8 @@ bias and drift.
 ## Fault timing
 
 Fault times are seconds from the start of the scenario. A window includes
-its start and excludes its end.
+its start and excludes its end. Mirage computes sample times and window
+ends from decimal inputs before rounding them to floats for comparison.
 
 - A noise spike adds its magnitude to each noise standard deviation.
   Overlapping spikes add together.
@@ -29,7 +40,9 @@ its start and excludes its end.
 - Swaps use the original batch order. Each batch can swap at most once.
   Mirage then moves late batches to the end of their stream in relative order.
 
-The CLI counts fault events that took effect. One drop window can affect many
+The CLI counts each event once across both streams. A dropout counts only
+if it removed a sample. A spike counts only if it added noise to a sample
+that was sent. One network drop window can affect many
 batches, and an out-of-order event counts only if its batch swaps.
 Record totals exclude duplicate sends.
 

@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from decimal import Decimal
+from functools import cached_property
 
 DATA_FAULT_TYPES = {"sensor_dropout", "noise_spike"}
 DELIVERY_FAULT_TYPES = {"network_drop", "duplicate_batch", "out_of_order", "late_delivery"}
@@ -22,8 +24,12 @@ class FaultEvent:
     duration_s: float = 0.0
     magnitude: float = 0.0
 
+    @cached_property
+    def end_t(self) -> float:
+        return float(Decimal(str(self.t)) + Decimal(str(self.duration_s)))
+
     def active_at(self, t: float) -> bool:
-        return self.t <= t < self.t + self.duration_s
+        return self.t <= t < self.end_t
 
     def __post_init__(self) -> None:
         if self.type not in ALL_FAULT_TYPES:
@@ -32,30 +38,26 @@ class FaultEvent:
             )
 
 
-def apply_sensor_dropout(samples: list, faults: list[FaultEvent]) -> list:
-    dropout_faults = [f for f in faults if f.type == "sensor_dropout"]
+def apply_sensor_dropout(
+    samples: list, faults: list[FaultEvent], triggered: set[int] | None = None
+) -> list:
+    dropout_faults = [(i, f) for i, f in enumerate(faults) if f.type == "sensor_dropout"]
     if not dropout_faults:
         return list(samples)
 
     result = []
     window_counts: dict[int, int] = {}
     for sample in samples:
-        active_fault = next(
-            (
-                f
-                for f in dropout_faults
-                if f.t <= sample.t < f.t + f.duration_s
-            ),
-            None,
-        )
-        if active_fault is None:
+        key = next((i for i, f in dropout_faults if f.active_at(sample.t)), None)
+        if key is None:
             result.append(sample)
             continue
-        key = id(active_fault)
         count = window_counts.get(key, 0)
         window_counts[key] = count + 1
         if count % 2 == 0:
             result.append(sample)
+        elif triggered is not None:
+            triggered.add(key)
     return result
 
 

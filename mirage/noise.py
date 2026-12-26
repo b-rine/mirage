@@ -4,9 +4,10 @@ from __future__ import annotations
 import math
 import random
 from dataclasses import dataclass
+from fractions import Fraction
 
 from mirage.faults import FaultEvent, extra_noise_std
-from mirage.trajectories import Trajectory
+from mirage.trajectories import IMU_EPS, Trajectory
 
 
 @dataclass(frozen=True)
@@ -32,11 +33,17 @@ class ImuSample:
     gz: float
 
 
+def sample_intervals(duration_s: float, hz: float) -> Fraction:
+    return Fraction(str(duration_s)) * Fraction(str(hz))
+
+
 def _time_steps(duration_s: float, hz: float) -> list[float]:
-    dt = 1.0 / hz
-    # avoids round()'s occasional overshoot past duration_s
-    n = int(duration_s * hz) + 1
-    return [i * dt for i in range(n)]
+    intervals = sample_intervals(duration_s, hz)
+    rate = Fraction(str(hz))
+    num, den = rate.numerator, rate.denominator
+    times = [i * den / num for i in range(int(intervals) + 1)]
+    times[-1] = duration_s if intervals.is_integer() else min(times[-1], duration_s)
+    return times
 
 
 def generate_pose_samples(
@@ -86,21 +93,24 @@ def generate_imu_samples(
     faults: list[FaultEvent] | None = None,
 ) -> list[ImuSample]:
     faults = faults or []
-    eps = 1e-3
+    eps = IMU_EPS
     samples = []
     for t in _time_steps(duration_s, imu_hz):
         if t - eps < 0.0:
-            # forward difference: centering at t=0 gives a zero-width interval
+            # Four points estimate acceleration at t itself, not t + eps.
             p0 = trajectory.pose_at(t)
             p1 = trajectory.pose_at(t + eps)
             p2 = trajectory.pose_at(t + 2 * eps)
-            ax = (p0.x - 2 * p1.x + p2.x) / (eps**2)
-            ay = (p0.y - 2 * p1.y + p2.y) / (eps**2)
-            az = (p0.z - 2 * p1.z + p2.z) / (eps**2)
-            gz = _wrapped_angle_diff(_yaw(p1), _yaw(p0)) / eps
+            p3 = trajectory.pose_at(t + 3 * eps)
+            yaw = _yaw(p0)
+            ax = (2 * p0.x - 5 * p1.x + 4 * p2.x - p3.x) / (eps**2)
+            ay = (2 * p0.y - 5 * p1.y + 4 * p2.y - p3.y) / (eps**2)
+            az = (2 * p0.z - 5 * p1.z + 4 * p2.z - p3.z) / (eps**2)
+            gz = _wrapped_angle_diff(_yaw(p1), yaw) / eps
         else:
             p_prev = trajectory.pose_at(t - eps)
             p_curr = trajectory.pose_at(t)
+            yaw = _yaw(p_curr)
             p_next = trajectory.pose_at(t + eps)
 
             ax = (p_next.x - 2 * p_curr.x + p_prev.x) / (eps**2)
@@ -109,6 +119,8 @@ def generate_imu_samples(
 
             gz = _wrapped_angle_diff(_yaw(p_next), _yaw(p_prev)) / (2 * eps)
 
+        c, s = math.cos(yaw), math.sin(yaw)
+        ax, ay = c * ax + s * ay, -s * ax + c * ay
         extra = extra_noise_std(faults, t)
         a_std, g_std = accel_std + extra, gyro_std + extra
         samples.append(

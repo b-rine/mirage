@@ -51,6 +51,8 @@ An optional `cov_json` object may be null.
 ```
 
 `POST /runs/{id}/imu` takes acceleration in m/s² and angular velocity in rad/s.
+Mirage reports acceleration in the body frame (x forward, y left, z up)
+without gravity. Rotate by the pose yaw to recover world-frame acceleration.
 
 ```json
 {

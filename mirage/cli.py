@@ -162,12 +162,9 @@ def execute_scenario(
     rng = rng or random.Random(effective_seed)
     pose_samples, imu_samples = _generate_samples(scenario, rng)
 
-    # captured before dropout thins them, so a dropout window still counts as
-    # triggered even if it removed every sample in range
-    generated_times = [s.t for s in pose_samples] + [s.t for s in imu_samples]
-
-    pose_samples = apply_sensor_dropout(pose_samples, scenario.faults)
-    imu_samples = apply_sensor_dropout(imu_samples, scenario.faults)
+    triggered_dropouts: set[int] = set()
+    pose_samples = apply_sensor_dropout(pose_samples, scenario.faults, triggered_dropouts)
+    imu_samples = apply_sensor_dropout(imu_samples, scenario.faults, triggered_dropouts)
 
     pose_batches = build_pose_batches(pose_samples)
     imu_batches = build_imu_batches(imu_samples)
@@ -176,7 +173,7 @@ def execute_scenario(
     pose_actions = plan_delivery(pose_batches, schedule)
     imu_actions = plan_delivery(imu_batches, schedule)
 
-    fired = triggered_faults(scenario.faults, [pose_batches, imu_batches], generated_times)
+    fired = triggered_faults(scenario.faults, [pose_batches, imu_batches], triggered_dropouts)
 
     run_id = client.create_run(
         platform=platform,

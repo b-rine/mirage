@@ -82,3 +82,36 @@ def test_random_walk_stays_within_bounds():
         pose = traj.pose_at(t)
         assert -3.0 <= pose.x <= 3.0
         assert -3.0 <= pose.y <= 3.0
+
+
+def test_random_walk_has_continuous_velocity_and_acceleration_at_knots():
+    traj = RandomWalkTrajectory(4, (6, 6), seed=7)
+    h = 1e-4
+    for t in (2, 4):
+        poses = [traj.pose_at(t + i * h) for i in range(-2, 3)]
+        for axis in ("x", "y"):
+            a, b, c, d, e = [getattr(p, axis) for p in poses]
+            assert (c - b) / h == pytest.approx((d - c) / h, abs=1e-3)
+            assert (a - 2 * b + c) / h**2 == pytest.approx((c - 2 * d + e) / h**2, abs=1e-3)
+
+
+def test_short_random_walk_uses_same_control_points_as_longer_run():
+    short = RandomWalkTrajectory(0.0001, (6, 6), seed=7, waypoint_interval_s=0.0002)
+    long = RandomWalkTrajectory(0.01, (6, 6), seed=7, waypoint_interval_s=0.0002)
+    for t in (0, 0.0001, 0.001, 0.002, 0.003):
+        assert short.pose_at(t) == long.pose_at(t)
+
+
+def test_random_walk_holds_position_after_last_spline_segment():
+    traj = RandomWalkTrajectory(4, (6, 6), seed=7)
+    end = traj.pose_at(6)
+    later = traj.pose_at(60)
+    assert -3 <= end.x <= 3 and -3 <= end.y <= 3
+    assert (later.x, later.y) == (end.x, end.y)
+
+
+def test_random_walk_holds_its_start_before_time_zero():
+    walk = RandomWalkTrajectory(4, (6, 6), 1)
+    start = walk.pose_at(0)
+    early = walk.pose_at(-2)
+    assert (early.x, early.y) == (start.x, start.y)

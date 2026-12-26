@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 import yaml
 
 from mirage.faults import MAGNITUDE_FAULT_TYPES, WINDOWED_FAULT_TYPES, FaultEvent
+from mirage.noise import sample_intervals
 from mirage.trajectories import (
     FigureEightTrajectory,
     LoopTrajectory,
@@ -100,7 +101,7 @@ def _build_trajectory(traj_cfg: dict, duration_s: float) -> Trajectory:
         waypoint_interval_s = _positive(
             params.get("waypoint_interval_s", 2.0), "waypoint_interval_s"
         )
-        if duration_s / waypoint_interval_s >= MAX_SAMPLES - 1:
+        if RandomWalkTrajectory.waypoint_count(duration_s, waypoint_interval_s) > MAX_SAMPLES:
             raise ScenarioError(
                 f"'waypoint_interval_s' gives more than {MAX_SAMPLES} waypoints over 'duration_s'"
             )
@@ -164,7 +165,7 @@ def load_scenario(path: str) -> Scenario:
             noise=noise,
         )
         for name_hz, hz in (("pose_hz", sensors.pose_hz), ("imu_hz", sensors.imu_hz)):
-            if duration_s * hz >= MAX_SAMPLES:
+            if sample_intervals(duration_s, hz) >= MAX_SAMPLES:
                 raise ScenarioError(
                     f"'{name_hz}' gives more than {MAX_SAMPLES} samples over 'duration_s'"
                 )
